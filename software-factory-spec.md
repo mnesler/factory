@@ -104,7 +104,7 @@ Sections 13–17 apply only to forge mode. Everything else applies to both.
 |---|---|---|
 | Language/runtime | Python 3.12+ | All backend components |
 | Durable execution | DBOS Transact (Python), on the database selected by the `Storage` adapter | **Sole owner** of run state: workflows, steps, child workflows, queues, durable messaging (`send`/`recv`), scheduled workflows, recovery |
-| Agent and LLM layer | PydanticAI with its DBOS durability integration (`DBOSDurability`) | The `codergen` agent loop and every judge, reviewer and triage call. Each model request is a DBOS step |
+| Agent and LLM layer | PydanticAI with its DBOS durability capability (`DBOSDurability`, attached to each agent; `agent.run()` is called inside Factory's own `@DBOS.workflow`) | The `codergen` agent loop and every judge, reviewer and triage call. Each model request is a DBOS step. Function tools are **not** stepped by the capability; Factory makes each one a step explicitly (Section 5.1). Tool calls run with `parallel_execution_mode="sequential"`, which the snapshot chain requires (Section 6.2) |
 | Model provider | OpenRouter, via PydanticAI's OpenRouter provider | The only LLM endpoint. Spend limits are managed in OpenRouter (Section 10) |
 | Graph routing | Small in-house router (Section 7) | Runs the node/edge graph as a DBOS workflow |
 | Daemon/API | FastAPI | Hosts the DBOS runtime; REST for commands and queries, Server-Sent Events (`sse-starlette`) for the live feed, webhook endpoints |
@@ -187,7 +187,7 @@ Storage:
 Repositories expose domain operations, not SQL. Two operations must be atomic in every adapter:
 
 - `insert_idempotent(row, idempotency_key) -> Inserted | AlreadyPresent`. The key is `(workflow_id, step_id)` for rows written by steps, and a request or delivery ID for rows written by the API or webhook endpoint.
-- `handoffs.claim_pending(run_id, node_id) -> List<Handoff>` returns pending handoffs and marks them `delivered` in one transaction. Concurrent callers never receive the same handoff.
+- `handoffs.claim_pending(run_id) -> List<Handoff>` returns the run's pending handoffs and marks them `delivered` in one transaction. Concurrent callers never receive the same handoff.
 
 **Schema.** Application tables are defined once in SQLAlchemy Core with portable types (`JSON`, autoincrement integers, UTC timestamps). One Alembic history runs on both backends. Dialect-specific SQL is allowed only inside an adapter.
 
@@ -271,8 +271,9 @@ Every port has a contract suite, parametrized over all its adapters. An adapter 
 
 A single long-lived daemon process (the FastAPI app with the DBOS runtime launched inside it) owns all execution. It is started explicitly (`factory serve`) or spawned detached by the first CLI call.
 
-- **Startup order.** Load config → `build_container` → `Storage.acquire_singleton_lock()` → `Storage.migrate()` → install container → register workflows, agents and scheduled workflows → `DBOS.launch()` → serve HTTP.
+- **Startup order.** Load config → `build_container` → `Storage.acquire_singleton_lock()` → `Storage.migrate()` → install container → register workflows, agents and scheduled workflows → `DBOS.launch()` with the pinned `application_version` (Section 5.6) → register the `code` and `aux` queues (`DBOS.register_queue`; DBOS 3.x persists queues and registers them after launch) → serve HTTP.
 - **Singleton.** If the storage lock is held, startup fails with a clear message naming the owner (PID from `$FACTORY_HOME/daemon.pid`, or host and PID for Postgres). The lock is released automatically if the daemon dies. The daemon is the only process that opens the store.
+- **The lock is load-bearing.** Any process that calls `DBOS.launch()` on the store recovers its pending workflows, and DBOS does not stop two local executors from running the same workflow concurrently. No tool, script or test helper other than the daemon may launch DBOS against a live store. Anything outside the daemon that must send a message uses the daemon's HTTP API (or, in tests, `DBOSClient`, which does not launch).
 - **Thin clients.** The CLI and web UI are clients of the daemon's HTTP API. Neither executes pipeline logic. Closing a terminal or browser tab has no effect on a running job.
 - **Recovery.** On startup DBOS recovers every pending workflow. Before any recovered workflow re-executes a step, workspace restoration (Section 6.3) makes the workspace match that step's recorded pre-state.
 - **Network.** The daemon listens on `127.0.0.1` (`[daemon] port`, default 8765).
@@ -291,14 +292,15 @@ This section is the authority on what is checkpointed and how resume works.
 | Run | Workflow `run_workflow(run_id, ...)` | Workflow ID = `run_id`; starting the same run twice is idempotent |
 | Code phase of a run | Child workflow `code_phase_workflow` on the `code` queue | Section 5.4 |
 | Graph node (non-agent) | Step | `tool`, `verify`, `check_red`, `seal`, delivery steps, gate checks |
-| `codergen` node | **Child workflow** `codergen_workflow(run_id, node_id, base_sha, ...)` | Not a step. Steps nested inside a step are folded into it and not checkpointed individually, so an agent node must be a workflow for its inner calls to be durable |
+| `codergen` node | **Child workflow** `codergen_workflow(run_id, node_id, base_sha, ...)`, workflow ID `<run_id>/<node_id>/<visit>` | Not a step. Steps nested inside a step are folded into it and not checkpointed individually, so an agent node must be a workflow for its inner calls to be durable. The ID is deterministic so the API can address it (Section 5.5) |
 | Model request inside an agent | Step (PydanticAI `DBOSDurability`) | |
 | Tool call inside an agent | Step (`@DBOS.step`, explicit) | Every tool with I/O or non-determinism is a step |
 | Tier 0 watchdog check | Step | Deterministic; recorded so replay sees the same verdict |
 | Judge call (Tiers 1–2), Review | Child workflow on the `aux` queue, started asynchronously (judges) or awaited (Review) | Section 11.5, 9.8 |
 | Parallel fan-out | One child workflow per branch, joined on their handles | |
-| Human pause | `DBOS.recv(topic="human:<node_id>")` in a loop with a bounded timeout, called **only by the paused workflow** | Durable across restarts for any duration; resumed by `DBOS.send` from the API |
-| Waiting for CI | `DBOS.recv(topic="ci:<sha>")` in a loop with a bounded timeout | Section 9.11 |
+| Human pause | `wait_inbox(expect=human_answer, pause_id)`, called **only by the paused workflow** | Durable across restarts for any duration (Section 5.5) |
+| Waiting for CI | `wait_inbox(expect=ci_result, sha, build)` | Section 9.11 |
+| Waiting for a human merge | `wait_inbox(expect=pr_state)` | Section 9.11 |
 | Reconciler, incident poller | DBOS scheduled workflows | Sections 13.4, 17.1 |
 | Incident | Workflow `incident_workflow`, ID `incident-<alert id>` | Section 17.2 |
 
@@ -320,9 +322,45 @@ DBOS steps run at least once: a crash after a step's side effects but before its
 | Queue | Concurrency | Runs |
 |---|---|---|
 | `code` | `[daemon] concurrency` (default 2) | `code_phase_workflow`: Start through Seal, including loops back from AwaitCI and Merge |
-| `aux` | Unlimited | Judges, Review, incident triage |
+| `aux` | Unlimited, `polling_interval_sec = 0.1` | Judges, Review, incident triage. Dispatch latency is still about 1 s, so a judge's verdict typically arrives one or two tool rounds after the trip |
 
-Delivery steps (PublishPR, AwaitCI, Merge) run in the parent `run_workflow`, outside the `code` queue, so a run waiting minutes for CI does not block other runs from coding. Judges are never blocked behind runs.
+Delivery steps (PublishPR, AwaitCI, Merge) run in the parent `run_workflow`, outside the `code` queue, so a run waiting minutes for CI does not block other runs from coding. Judges are never blocked behind runs. The boundary is defined by node type: `code_phase_workflow` returns when it reaches a delivery node (Section 7.9).
+
+### 5.5 Inbox Messages
+
+Every workflow that waits receives on **one** topic, `inbox`, and every message is typed and correlated:
+
+```
+InboxMessage:
+    kind        : human_answer | ci_result | pr_state | control
+    pause_id    : String?     -- human_answer: the pause it answers (<workflow_id>:<seq>)
+    sha, build  : String?     -- ci_result: the commit and the Drone build number
+    state       : String      -- the answer, CI result, or PR state
+    payload     : Map
+```
+
+```
+FUNCTION wait_inbox(expect, correlation):
+    LOOP:
+        msg = DBOS.recv(topic="inbox", timeout=bounded)
+        IF msg is NONE: CONTINUE                         -- timeouts only bound each recv
+        IF msg.kind == control: RETURN msg               -- stop/abort always wins
+        IF msg.kind == expect AND msg matches correlation: RETURN msg
+        record_discarded(msg)                            -- step; stale or duplicate
+```
+
+- Senders pass an idempotency key to `DBOS.send` (`<kind>:<pause_id>`, `<kind>:<sha>:<build>:<state>`), so the reconciler and a webhook reporting the same CI result deliver one message.
+- A second human answer to a pause that has already been answered, or a CI result for an earlier build of the same SHA, no longer matches and is discarded, never consumed by a later wait.
+- The API refuses an answer whose `pause_id` is not the run's current open pause.
+
+### 5.6 Workflow Versions and Upgrades
+
+DBOS recovers only workflows whose `application_version` equals the running process's. Its default version is a hash of the workflow source, so without a pin **any** code change leaves every in-flight run `PENDING` and never resumed (verified in the feasibility spike, `spikes/pydantic-dbos`).
+
+- Factory pins `application_version` to a **workflow-compatibility version**, `factory-wf-<N>`, defined in code. `N` is bumped only by a change that alters the step sequence of an existing workflow (adding, removing or reordering steps, child workflows, `send`/`recv`, or agent tools and hooks that run steps). Other changes keep `N`, and in-flight runs recover under the new code.
+- A replay whose recorded steps do not match raises `DBOSUnexpectedStepError`. Factory catches it at the run level, marks the run `needs_migration`, and escalates instead of retrying.
+- At startup, runs pending under an older `factory-wf-*` version are listed, not silently ignored. `factory upgrade-runs` migrates each with `DBOS.fork_workflow(id, start_step, application_version=current)`, starting from the first step of the node that was executing, after workspace restoration to that node's entry `base_sha`. Runs paused on a human are migrated at the pause.
+- A contract test records the step-name sequence of each workflow for a scripted run, and fails when it changes without a bump of `N`.
 
 ---
 
@@ -332,8 +370,17 @@ DBOS recovers *execution* state. It does not recover the files the agent edited.
 
 ### 6.1 Layout
 
-- **Standalone runs** get a git worktree at `$FACTORY_HOME/runs/<run_id>/work`, branched from the user's repo at `HEAD`, or from a new empty repo for greenfield goals (`--greenfield` or `--new-repo`). The user's checkout is never modified; delivery is an explicit `factory apply`.
-- **Forge runs** use a bare mirror per repo at `$FACTORY_HOME/repos/<owner>/<repo>.git`, fetched in the `init_workspace` step. The worktree is created from the mirror at the head of the issue's base branch, on branch `factory/<issue>-<slug>`.
+Each run has two git repositories:
+
+| Path | Role | Visible to the agent |
+|---|---|---|
+| `$FACTORY_HOME/runs/<run_id>/work` | The working tree, a normal clone with its own `.git` directory, bind-mounted at `/work` | Yes. The agent may run `git` in it; its `.git` state is a convenience, not trusted and not durable |
+| `$FACTORY_HOME/runs/<run_id>/snap.git` | Bare **snapshot repository**, operated on as `git --git-dir=snap.git --work-tree=work` | No. Only the daemon touches it |
+
+All snapshot, restore, lock, Seal and push operations use `snap.git`. Git never adds a `.git` directory to an index, so the agent's `.git` is outside every snapshot, and nothing the agent does with git can move a snapshot ref.
+
+- **Standalone runs** clone the user's repo at `HEAD` with `git clone --local` (committed state only; uncommitted changes in the user's checkout are not included, and the CLI says so), or start from a new empty repo for greenfield goals (`--greenfield` or `--new-repo`). The user's repository, including its `.git`, is never written; delivery is an explicit `factory apply`.
+- **Forge runs** use a bare mirror per repo at `$FACTORY_HOME/repos/<owner>/<repo>.git`, fetched in the `init_workspace` step. The run's clone and `snap.git` are created from the mirror at the head of the issue's base branch, on branch `factory/<issue>-<slug>`.
 
 ### 6.2 Snapshots
 
@@ -343,30 +390,33 @@ Every **mutating** step (any tool other than the pure reads `read_file`, `grep`,
 FUNCTION snapshot_step(run_id, base_sha, tool_call):
     restore_workspace(run_id, base_sha)                 -- Section 6.3
     result = execute(tool_call)
-    git add -A                                          -- in the worktree
+    git add -A                                          -- snap.git index; honors .gitignore
     tree   = git write-tree
     sha    = git commit-tree tree -p base_sha -m "<node_id>:<seq>"
-    git update-ref refs/factory/<run_id>/head sha
+    git update-ref refs/factory/head sha
     RETURN (result, sha)
 ```
 
-The returned `sha` is the step's recorded output and the `base_sha` of the next mutating step. Read-only steps pass `base_sha` through unchanged. `shell` is always treated as mutating.
+The returned `sha` is the step's recorded output and the `base_sha` of the next mutating step. Read-only steps pass `base_sha` through unchanged. `shell` is always treated as mutating. Snapshots contain only tracked and untracked-but-not-ignored files; ignored paths (build outputs, `node_modules`) are not durable. Tool calls within one model response run sequentially, so the chain is linear.
 
 ### 6.3 Restoration
 
 ```
 FUNCTION restore_workspace(run_id, base_sha):
-    IF worktree HEAD-equivalent == base_sha AND worktree is clean:
+    IF refs/factory/head == base_sha AND git status --porcelain is empty:   -- both against snap.git
         RETURN                                          -- fast path, the normal case
     git reset --hard base_sha
-    git clean -fdx -e <paths excluded by config, e.g. build caches>
+    git clean -fdx -e .git -e <[sandbox] clean_exclude, e.g. build caches>
 ```
+
+`refs/factory/head` moves only in `snapshot_step`, so "equal to `base_sha` and clean" means no mutating step has run since. A crash that left only ignored files half-written (a partial `node_modules`) is not detected by the fast path; such caches are excluded from durability by design.
 
 Because every mutating step restores its recorded pre-state before executing, re-running a step after a crash is idempotent with respect to the workspace. This is the entire workspace-durability mechanism.
 
 ### 6.4 Sandbox
 
-- **Default:** every tool execution for a run happens inside one long-lived container per run, with the worktree bind-mounted read-write at `/work` and nothing else from the host mounted. The image is set per project (`[sandbox] image`, or `.factory/sandbox.toml` in the repo), defaulting to a general-purpose dev image. The image must contain the project's toolchain.
+- **Default:** every tool execution for a run happens inside one long-lived container per run, with the working tree bind-mounted read-write at `/work` and nothing else from the host mounted (`snap.git` is not mounted). The image is set per project (`[sandbox] image`, or `.factory/sandbox.toml` in the repo), defaulting to a general-purpose dev image. The image must contain the project's toolchain.
+- **User mapping:** the container runs as the daemon's UID and GID (`--user`, or Podman `--userns=keep-id`), so files the agent creates are owned by the daemon user and the daemon's git operations on them succeed.
 - **Network:** off by default. `[sandbox] network` may be `"on"` or a list of allowed hosts (for example the package registries a project needs), enforced through an egress proxy on the container's network. Model and forge calls are made by the daemon, never from the sandbox.
 - **Recovery:** if the container is gone after a restart, it is recreated from the image. Workspace state comes from git (Section 6.3), so losing the container loses nothing in `/work`. State outside `/work` (packages installed at run time, caches) is not durable.
 - **Opt-out:** `--sandbox=none` runs tools directly on the host inside the worktree. It requires an explicit flag on every run and prints a warning. It is never the default and is refused in forge mode.
@@ -426,7 +476,9 @@ The **context** is a key-value map carried through the run. It changes only by a
 | `current_node`, `last_stage` | Router | |
 | `internal.round` | Router | Number of entries into Implement (Section 9.10) |
 | `internal.retry_count.<node>` | Router | |
-| `verify.*`, `review.*`, `ci.*`, `merge.*`, `checkred.*` | Nodes | Section 9 |
+| `verify.*`, `review.*`, `ci.*`, `merge.*`, `checkred.*`, `seal.*` | Nodes | Section 9 |
+
+**Reserved keys.** Each built-in prefix has one writer: `graph.*`, `run_id`, `outcome`, `preferred_label`, `current_node`, `last_stage` and `internal.*` are written only by the router, and `verify.*`, `review.*`, `ci.*`, `merge.*`, `checkred.*` and `seal.*` only by the node type that owns them. A `codergen` or `judge` node's `context_updates` may write only under `agent.<node_id>.*`. The router drops any other key from an agent's `Outcome`, records the attempt as a `run_events` row, and continues. An agent therefore cannot reset `internal.round`, claim `review.decision = approve`, or fake any value the gate reads.
 
 Every node returns an **Outcome**:
 
@@ -446,11 +498,16 @@ Outcome:
 | `PARTIAL_SUCCESS` | Completed with caveats; treated as success for routing and goal gates |
 | `RETRY` | Re-execute the node if `internal.retry_count.<node> < max_retries`; otherwise treated as `FAIL` |
 | `FAIL` | Failed; routed by Section 7.7 |
-| `SKIPPED` | No outcome recorded; routing proceeds |
+| `SKIPPED` | No change to the node's goal-gate state; routing proceeds by Section 7.4 |
 
 ### 7.4 Edge Selection
 
-After a node completes, the router picks the next edge from the node's outgoing edges, deterministically:
+Routing precedence after a node completes:
+
+1. A `control` action already applied (`abort_run` ends the run; Section 11.6). No edge is selected.
+2. `RETRY` with retries remaining re-executes the node.
+3. `FAIL`, or `RETRY` with retries exhausted, is routed **only** by Section 7.7. Unconditional edges are never taken on failure.
+4. Otherwise the router picks the next edge from the node's outgoing edges, deterministically:
 
 1. **Condition match.** Edges whose `condition` evaluates true are eligible. If any, pick the best by weight, then target ID.
 2. **Preferred label.** Otherwise, if the outcome has a `preferred_label`, take the first unconditional edge whose normalized `label` matches. Normalization: lowercase, trim, strip accelerator prefixes such as `[Y] `, `Y) `, `Y - `.
@@ -490,7 +547,7 @@ BareLiteral   ::= [A-Za-z0-9_.:-]+
 ```
 
 - Clauses are AND-combined. Every clause must be true.
-- `outcome` is the node's status in lowercase (`success`, `partial_success`, `retry`, `fail`).
+- `outcome` is the node's status in lowercase (`success`, `partial_success`, `retry`, `fail`, `skipped`).
 - `context.<path>` looks up the context key `<path>`. Missing keys compare as the empty string.
 - Values are compared as strings, exactly and case-sensitively.
 - A bare `Key` clause is true when the value is non-empty and not `false` or `0`.
@@ -504,9 +561,17 @@ When the router reaches the terminal node, it checks every visited node with `go
 
 Only `verify` nodes may be goal gates. An agent's own `SUCCESS` never satisfies one.
 
+**Exit checks.** A graph may also declare named exit checks: pure predicates over recorded context. Each names the node that evaluates it as a precondition (before its side effect) and is evaluated again at the terminal. If one is false, the run escalates with signal `exit_check` (it does not loop). The `issue` graph declares `same_sha`, evaluated by Merge before merging:
+
+```
+same_sha := verify.sha == seal.sha == review.sha == ci.sha == <PR head SHA>
+```
+
+Because these keys are reserved (Section 7.3), only the owning nodes can set them.
+
 ### 7.7 Failure Routing
 
-When a node's outcome is `FAIL` (or `RETRY` with retries exhausted), the router follows, in order: an outgoing edge whose condition matches `outcome=fail`; the node's `retry_target`; its `fallback_retry_target`. If none exists, the run fails with the node's `failure_reason`.
+When a node's outcome is `FAIL` (or `RETRY` with retries exhausted), the router follows, in order: an outgoing edge whose condition matches `outcome=fail`; the node's `retry_target`; its `fallback_retry_target`. If none exists, the run fails with the node's `failure_reason`. A failure caused by exhausted provider retries (Section 10) is not routed: the run pauses with signal `provider_unavailable`.
 
 ### 7.8 Context Fidelity
 
@@ -520,7 +585,7 @@ Each `codergen` node starts a fresh agent session. Fidelity controls how much of
 | `summary:medium` | Recent outcomes, active context values, notable events, about 1,500 tokens |
 | `summary:high` | Detailed, including tool-call summaries, about 3,000 tokens |
 
-Resolution: incoming edge `fidelity`, then node `fidelity`, then graph `default_fidelity`, then `compact`. Summaries are built deterministically from recorded events, not by a model.
+Resolution: incoming edge `fidelity`, then node `fidelity`, then graph `default_fidelity`, then `compact`. Summaries are built deterministically from recorded events, not by a model: a fixed template renders, in order, the goal, each completed node with its status and `notes`, the reserved context values (`verify.failing_ids`, `review.findings`, `ci.failures`, ...), handoff messages, and (for `summary:high`) one line per tool call. The token figures are caps: entries are dropped oldest-first until the rendering fits.
 
 ### 7.9 Router
 
@@ -530,19 +595,22 @@ WORKFLOW code_phase_workflow(run_id, graph_name, start_node, sha):
     ctx   = load_context(run_id)                         -- step
     node  = start_node
     LOOP:
+        IF node.type IN delivery_types:                   -- publish_pr, await_ci, merge
+            RETURN (ctx, sha, next=node)                  -- hand back to run_workflow; frees the code slot
         IF node.type == exit:
             (ok, unmet) = check_goal_gates(graph, outcomes)      -- Section 7.6
-            IF ok: RETURN (ctx, sha)
+            IF ok: RETURN (ctx, sha, next=exit)
             node = retry_target_for(unmet, graph)
             IF node is NONE: RETURN fail
             CONTINUE
         outcome, sha = execute_node(node, ctx, sha)       -- step or child workflow
-        ctx.apply(outcome.context_updates)
+        ctx.apply(allowed_updates(node, outcome))         -- reserved keys, Section 7.3
         record_event(run_id, node.id, outcome)            -- step
+        apply_handoffs(drain_handoffs(run_id))            -- step; control actions, Section 11.6
         node = next_node(node, outcome, ctx, graph)       -- Sections 7.4, 7.7; pure
 ```
 
-`run_workflow` calls `code_phase_workflow` on the `code` queue, then runs any delivery nodes. When a delivery node routes back into the code phase, it starts a new `code_phase_workflow` at that node.
+`run_workflow` runs `code_phase_workflow` on the `code` queue. When it returns at a delivery node, `run_workflow` executes delivery nodes itself with the same loop (checking exit checks at `exit`). When a delivery node routes to a non-delivery node, `run_workflow` starts a new `code_phase_workflow` at that node. `seal` is not a delivery type: it runs inside the code phase.
 
 ### 7.10 Graph Validation
 
@@ -551,6 +619,7 @@ A graph is validated when registered:
 - exactly one start and one terminal node;
 - every node reachable from start, and the terminal reachable from every node;
 - every `goal_gate` node is a `verify` node;
+- every path from start to the terminal passes through at least one `goal_gate` node, so no graph can exit on an agent's word alone;
 - every condition parses;
 - every `retry_target` names an existing node;
 - every path to a `publish_pr` passes through a `seal`.
@@ -563,7 +632,9 @@ A graph is validated when registered:
 
 ### 8.1 Tools
 
-All paths are relative to `/work`. Paths that resolve outside it are rejected.
+All paths are relative to `/work`. Paths that resolve outside it are rejected. After `lock_sha` exists, `write_file` and `edit_file` refuse locked paths (Section 9.4) with an error naming the path and stating that locked files are restored before Verify; the refusal is a tool result, not a `gate_tamper` trip. `shell` cannot be filtered this way, so the overlay and tamper check (Section 9.7) remain the enforcement.
+
+Each tool is a plain PydanticAI function tool whose body awaits one `@DBOS.step` function (the snapshot wrapper for mutating tools). `DBOSDurability` does not step function tools itself.
 
 | Tool | Parameters | Returns |
 |---|---|---|
@@ -579,7 +650,7 @@ All paths are relative to `/work`. Paths that resolve outside it are rejected.
 
 ### 8.2 Output Truncation
 
-Every tool result is truncated before it reaches the model. The full output is kept in the run's event log.
+Every tool result is truncated before it reaches the model. The full output is kept as a blob referenced from the run's event log (Section 18.3).
 
 1. **Characters first**, always:
 
@@ -607,7 +678,7 @@ Assembled in layers, later layers taking precedence:
 2. Environment block: working directory (`/work`), branch, platform, date, model.
 3. Git context at session start: branch, short status, last 10 commit subjects.
 4. Project instructions: `AGENTS.md` and `CLAUDE.md`, from the repo root down to the working directory, deeper files appended later. 32 KB budget, then `[Project instructions truncated at 32KB]`.
-5. Run context: the carried context for this node's fidelity (Section 7.8), and for forge runs the issue in a delimited block labelled as untrusted input (Section 21).
+5. Run context: the carried context for this node's fidelity (Section 7.8), the list of locked paths once `lock_sha` exists, and for forge runs the issue in a delimited block labelled as untrusted input (Section 21).
 6. The node prompt.
 
 ### 8.4 Between Tool Rounds
@@ -618,6 +689,13 @@ A **tool round** is one model response and the execution of every tool call it c
 2. `drain_handoffs` (step, Section 11.6).
 
 Steering messages from `drain_handoffs` are appended to the agent's history as user-role messages before the next model request. Control actions (`restart_node`, `pause`, `abort_run`) are applied immediately.
+
+**Mechanism** (verified in `spikes/pydantic-dbos`). Both steps run in a Factory capability's `before_model_request` hook, which PydanticAI calls in workflow context (not inside the model-request step) before every model request; every call after the first is "after a tool round".
+
+- A steering message is appended as a `UserPromptPart` to the last `ModelRequest` in `ctx.messages`, which makes it part of the persisted history. Because `drain_handoffs` is a step, a replay re-applies exactly the recorded messages.
+- `pause` waits on the inbox inside the hook (Section 5.5), so a pause inside an agent node is held by `codergen_workflow` itself.
+- `restart_node` and `abort_run` raise from the hook. `codergen_workflow` catches them around `agent.run()`; for `restart_node` it restores the entry `base_sha` and calls `agent.run()` again in the same workflow.
+- Tier 1–2 judges are enqueued from the hook with workflow ID `<codergen workflow id>:judge:<round>`.
 
 ### 8.5 Outcome
 
@@ -633,6 +711,7 @@ The agent's final structured output is an `Outcome`. A `codergen` node's `SUCCES
 Start            -> Plan -> AuthorAcceptance -> CheckRed
 CheckRed         -> [context.checkred.result=red]      Implement
 CheckRed         -> [context.checkred.result=vacuous]  AuthorAcceptance   (max 2, then escalate checkred)
+CheckRed         -> [context.checkred.result=invalid]  AuthorAcceptance   (same budget)
 Implement        -> Verify
 Verify           -> [outcome=success]  Exit
 Verify           -> [outcome=fail]     Implement
@@ -640,12 +719,15 @@ Verify           -> [outcome=fail]     Implement
 
 `Verify`: `goal_gate = true`, `retry_target = Implement`.
 
+In standalone mode there is no issue, so both halves of the gate (criteria and tests) are written by agents, with only the fresh-context split between Plan, AuthorAcceptance and Implement keeping them honest. `--approve-plan` restores the human half and is recommended for anything non-trivial.
+
 ### 9.2 Forge Graph (`issue`)
 
 ```
 Start            -> Plan -> AuthorAcceptance -> CheckRed
 CheckRed         -> [context.checkred.result=red]      Implement
 CheckRed         -> [context.checkred.result=vacuous]  AuthorAcceptance   (max 2, then escalate checkred)
+CheckRed         -> [context.checkred.result=invalid]  AuthorAcceptance   (same budget)
 Implement        -> Verify
 Verify           -> [outcome=success]                  Review
 Verify           -> [outcome=fail]                     Implement
@@ -661,7 +743,7 @@ Merge            -> [context.merge.result=updated]     Verify
 Merge            -> [context.merge.result=conflict]    Implement
 ```
 
-`Verify`: `goal_gate = true`, `retry_target = Implement`. Exit additionally requires that Review approved and CI passed on the **same sealed SHA** that Verify passed. Any code change goes back through Verify, Review and CI. `ci.result = error` does not route; it escalates (Section 9.11).
+`Verify`: `goal_gate = true`, `retry_target = Implement`. The exit check `same_sha` (Section 7.6) requires that Review approved and CI passed on the **same sealed SHA** that Verify passed; Merge evaluates it before merging. Any code change goes back through Verify, Review and CI. `ci.result = error` does not route; it escalates (Section 9.11).
 
 `--approve-plan` (CLI) or the `factory/approve-plan` label inserts a `wait.human` node after AuthorAcceptance, so a human can read the plan and acceptance tests before Implement starts.
 
@@ -669,23 +751,43 @@ Merge            -> [context.merge.result=conflict]    Implement
 
 `codergen`. Expands the goal into a task breakdown and an acceptance description: observable behaviors, interfaces, and how to build, test and lint the project.
 
-In forge mode Plan receives the issue (title, body, acceptance criteria, labels). The acceptance criteria are the issue's, verbatim. Plan may add derived criteria, marked `derived`, but may not remove or reword a human-written one. A plan that drops or rewrites one is rejected and Plan re-runs. The plan is posted to the issue as the `plan` comment.
+Plan's structured output:
+
+```
+PlanOutput:
+    tasks     : List<String>
+    criteria  : List<Criterion>
+    build     : String          -- how to build, test and lint, as prose for AuthorAcceptance
+
+Criterion:
+    id     : String             -- AC1, AC2, ... (human) or D1, D2, ... (derived)
+    text   : String
+    source : human | derived
+```
+
+In forge mode Plan receives the issue (title, body, acceptance criteria, labels). The acceptance criteria are the issue's, verbatim. Plan may add `derived` criteria but may not remove or reword a human-written one. A deterministic step (not a model) compares `criteria` against the parsed issue: every human criterion must appear with the same ID and byte-identical text after whitespace normalization. On a mismatch Plan re-runs with the differences in its context; after two rejections the run escalates with signal `plan_criteria`. The plan is posted to the issue as the `plan` comment.
 
 ### 9.4 AuthorAcceptance and the Locked Set
 
 `codergen`, with fresh context. It sees the goal or issue and the plan, never any implementation. It writes:
 
 - acceptance tests, at least one per acceptance criterion;
-- `.factory/acceptance.toml`, mapping each criterion ID (`AC1`, ...) to the test IDs that cover it;
-- `.factory/verify.toml`, the build, lint and test commands Verify runs, and how each reports per-test results (Section 9.7).
+- `.factory/acceptance/<key>.toml`, mapping each criterion ID to the test IDs that cover it. `<key>` is the issue number in forge mode and the run ID in standalone mode, so concurrent runs on one repo never write the same file;
+- `.factory/verify.toml`, **only if the repo has none** (greenfield, or a standalone repo never run before): the build, lint and test commands Verify runs, how each reports per-test results (Section 9.7), and the `tests` globs below.
+
+`.factory/verify.toml` is repository configuration. In forge mode `factory onboard` adds it from a language template in the onboarding PR, so a human reviews it, and afterwards it changes only by human PR. When it already exists it is in the regression part and AuthorAcceptance cannot change it.
+
+**Test identification.** `verify.toml` declares `tests = [<globs>]` (e.g. `["tests/**", "**/*_test.go", "**/test_*.py"]`) and `test_config = [<globs>]` (e.g. `["pytest.ini", "conftest.py", "**/conftest.py", "jest.config.*"]`). These define what "test" and "test configuration" mean below.
 
 When the session ends, Factory records the **locked set** at the resulting commit, `lock_sha`. It has two parts:
 
 | Part | Contents | Required state |
 |---|---|---|
-| **Acceptance** | Paths AuthorAcceptance created or changed, `.factory/acceptance.toml`, `.factory/verify.toml` | Red at CheckRed, green at Verify |
-| **Regression** | Pre-existing tests, test configuration, `trivy.yaml`, `sonar-project.properties` | At least as green as their baseline (Section 9.5) |
+| **Acceptance** | Paths AuthorAcceptance created or changed, `.factory/acceptance/<key>.toml`, and `.factory/verify.toml` if AuthorAcceptance created it | Red at CheckRed, green at Verify |
+| **Regression** | Every path matching `tests` or `test_config` at the base SHA, `.factory/verify.toml` if it pre-existed, `.drone.yml`, `trivy.yaml`, `sonar-project.properties` | At least as green as their baseline (Section 9.5) |
 
+- **New test-configuration files are locked out, too.** A path matching `test_config` that does not exist at `lock_sha` is overlaid as *absent*: Verify and Seal delete it. Implement cannot add a `conftest.py` that skips the suite.
+- `.drone.yml` is locked because a pushed branch runs its own pipeline definition (Section 15.4).
 - AuthorAcceptance may change regression tests whose asserted behavior the goal intentionally changes. Those edits are captured at `lock_sha`, and the Reviewer sees them listed.
 - **Dependency manifests and lockfiles** (`go.mod`, `go.sum`, `pyproject.toml`, `uv.lock`, `package.json`, `package-lock.json`, ...) are **not** locked. Implement may add dependencies. Their changes are listed for the Reviewer and must pass Trivy in CI.
 
@@ -693,10 +795,19 @@ When the session ends, Factory records the **locked set** at the resulting commi
 
 A `check_red` step.
 
-1. Runs the regression part's tests at the **base** SHA (before AuthorAcceptance) and records the **baseline**: which tests pass, fail and skip. A regression test that was skipped or failing at baseline is not held to a higher standard later.
-2. Runs the acceptance tests against the tree at `lock_sha`, which has no implementation. Each must fail or fail to compile.
+1. Runs every `verify.toml` command (taken from `lock_sha`) against the tree at the **base** SHA (before AuthorAcceptance) and records the **baseline**: each build and lint command's exit status, and which regression tests pass, fail and skip. A regression test that was skipped or failing at baseline is not held to a higher standard later.
+2. If a build or lint command fails at baseline, the run cannot reach a green Verify through no fault of its own. CheckRed escalates with signal `baseline_red` instead of letting Implement burn rounds on it.
+3. Runs the acceptance tests against the tree at `lock_sha`, which has no implementation. Each must fail or fail to compile.
 
-Any acceptance test that passes is vacuous. CheckRed sets `checkred.result = vacuous` with the passing test names in `checkred.passing`, and the run returns to AuthorAcceptance. After two vacuous results it escalates with signal `checkred`.
+Results:
+
+| `checkred.result` | When | Next |
+|---|---|---|
+| `red` | Every test ID in `acceptance/<key>.toml` is present in the report and failed, or the test command failed to compile them | Implement |
+| `vacuous` | Any acceptance test passed; names in `checkred.passing` | AuthorAcceptance |
+| `invalid` | A criterion maps to no test, or a mapped test ID is absent from the report; details in `checkred.invalid` | AuthorAcceptance |
+
+A compile failure counts as red only when the command's report (or its output, without a report) attributes it to acceptance-test files. `vacuous` and `invalid` share one budget: after two, CheckRed escalates with signal `checkred`.
 
 ### 9.6 Implement
 
@@ -709,12 +820,13 @@ FUNCTION verify(run_id, sha, lock):
     restore_workspace(run_id, sha)
     -- Overlay locked files from lock_sha; agent edits to them are ignored, not trusted
     FOR path IN lock.paths:
-        write path from git object at lock.lock_sha
+        write path from git object at lock.lock_sha     -- or delete it, if absent at lock_sha
     tamper  = [p for p in lock.paths if blob_at(sha, p) != blob_at(lock.lock_sha, p)]
     results = run each command in .factory/verify.toml in the sandbox
     restore_workspace(run_id, sha)                      -- the overlay is not committed
-    acceptance_ok = every acceptance test passed (skipped = failed)
+    acceptance_ok = every acceptance test passed (skipped = failed, missing = failed)
     regression_ok = no regression test is worse than its baseline
+                    -- order: pass > skip > fail; a test missing from the report counts as fail
     RETURN Outcome(
         status = SUCCESS iff every build/lint command exited 0 AND acceptance_ok AND regression_ok,
         context_updates = {verify.failures: <structured per-test failures>,
@@ -726,12 +838,13 @@ FUNCTION verify(run_id, sha, lock):
 
 - **Per-test results.** Each test command in `verify.toml` names a report file in JUnit XML format (`report = "build/test-results.xml"`). Every mainstream test runner can produce one. A test command without a parseable report counts as a single test that passes only on exit code 0.
 - A non-empty `tamper` list raises the Tier 0 signal `gate_tamper` (Section 11.3), even when Verify passes.
+- A regression test added to the base branch after the baseline (Section 9.11, `update_branch`) has a baseline recorded when it arrives.
 
 ### 9.8 Review
 
 A `review` node: a PydanticAI call with the `review` model role, run on the `aux` queue.
 
-- **Fresh context every round.** Inputs: the goal or issue, `.factory/acceptance.toml`, the diff from the run's base to `verify.sha` (locked files excluded), the Verify summary, changed regression tests, and changed dependency manifests. It does **not** receive earlier review rounds or the implementer's history, so the implementer cannot gradually talk it into a lower bar.
+- **Fresh context every round.** Inputs: the goal or issue, `.factory/acceptance/<key>.toml`, the diff from the run's base to `verify.sha` (locked files excluded), the Verify summary, changed regression tests, and changed dependency manifests. Review records the SHA it reviewed as `review.sha`. It does **not** receive earlier review rounds or the implementer's history, so the implementer cannot gradually talk it into a lower bar.
 - **Output:**
 
   ```
@@ -772,15 +885,17 @@ A round includes Verify, Review and CI failures, so these are higher than a pure
 
 ### 9.11 Delivery Nodes
 
-- **Seal** (step): restore the workspace to `verify.sha`, overlay every locked path from `lock_sha`, and commit if anything changed. `seal.changed = true` means the overlay undid an edit (an ignored tamper attempt); the run goes back to Verify on the sealed SHA. The sealed SHA is the only SHA ever pushed as a non-draft PR head.
-- **PublishPR** (step): `push` the run branch at the sealed SHA, then `ensure_pr` against the base branch, non-draft, with title `<issue title>`, a body containing `Closes #<issue>`, the acceptance mapping, the review verdict and nits, token usage, and a link to the run in the Factory UI. If an escalation draft PR exists (Section 14.5), it is marked ready.
-- **AwaitCI**: `DBOS.recv(topic="ci:<sha>")` with a bounded timeout, in a loop. Messages come from the reconciler or a webhook. Results (Section 15.3):
+- **Seal** (step): restore the workspace to `verify.sha`, overlay every locked path from `lock_sha`, and commit if anything changed. Sets `seal.sha`. `seal.changed = true` means the overlay undid an edit (an ignored tamper attempt); the run goes back to Verify on the sealed SHA. The sealed SHA is the only SHA ever pushed as a non-draft PR head.
+- **PublishPR** (step): `push` the run branch at the sealed SHA, then `ensure_pr` against the base branch, non-draft, with title `<issue title>`, a body containing `Closes #<issue>` (or `Refs #<issue>` for an issue labelled `incident`, which Factory closes itself; Section 17.4), the acceptance mapping, the review verdict and nits, token usage, and a link to the run in the Factory UI. If an escalation draft PR exists (Section 14.5), it is marked ready.
+- **AwaitCI**: `wait_inbox(expect=ci_result, sha, build)` (Section 5.5). Messages come from the reconciler or a webhook, with idempotency key `ci_result:<sha>:<build>:<state>`; only a final state for the current build matches. Sets `ci.sha`. Results (Section 15.3):
   - `success`: every required status is green.
   - `failure`: a pipeline step failed. A `fetch_ci_failures` step reads the failed steps' logs through the `CI` port, truncated by Section 8.2, into `ci.failures`.
-  - `error`: infrastructure failure. Factory restarts the pipeline once, then escalates `ci_infra`. Infrastructure errors do not count as rounds.
-- **Merge** (step): requires Verify, Review and CI all passed on the PR head SHA.
-  - If the base branch moved and the PR is not mergeable, an `update_branch` step merges the base into the run branch in the worktree. A clean merge sets `merge.result = updated` and goes back through Verify, Review and CI. A conflicted merge sets `merge.result = conflict`, with the conflicted paths in `merge.conflicts`, and goes to Implement.
-  - With `[delivery] merge = "auto"`, Factory merges (squash, trailer `Factory-Run: <run_id>`). With `merge = "human"`, the run waits for a human to merge (state `awaiting_merge`).
+  - `error`: infrastructure failure. Factory restarts the pipeline once (waiting for the new build number), then escalates `ci_infra`. Infrastructure errors do not count as rounds.
+  - No pipeline started, or none final, within `[ci] timeout` (default 60 min): treated as `error`.
+- **Merge** (step): evaluates the exit check `same_sha` (Section 7.6) first; if it fails, escalates `exit_check`.
+  - If the base branch moved and the PR is not mergeable, an `update_branch` step merges the base into the run branch. A conflicted merge sets `merge.result = conflict`, with the conflicted paths in `merge.conflicts`, and goes to Implement. A clean merge sets `merge.result = updated`, **rebases the lock**, and goes back through Verify, Review and CI.
+  - **Lock rebase.** For each locked path the base changed: if `lock_sha` did not change it either, the new `lock_sha` takes the base's version; if both changed it, the run escalates with signal `lock_conflict`. Paths the base added that match `tests` or `test_config` join the regression part. The regression baseline is re-recorded at the new base (CheckRed step 1 only). Upstream test changes are therefore neither reported as `gate_tamper` nor reverted by Seal.
+  - With `[delivery] merge = "auto"`, Factory merges (squash, trailer `Factory-Run: <run_id>`). With `merge = "human"`, the run sets state `awaiting_merge` and waits in `wait_inbox(expect=pr_state)`; reconciler step 3 sends `merged` (the run completes) or `closed` (treated as `abort_run`).
 
 ### 9.12 Hand-Authored Graphs
 
@@ -804,7 +919,7 @@ Graphs other than `default` and `issue` are registered by name and selected with
 
   Any role can be overridden per run (`factory run --model codergen=<slug>`).
 - **Spend:** Factory enforces no budgets. Spend limits are set on the OpenRouter key. Factory records token usage per model request, from the response's usage data, for display only.
-- **Transient errors:** 429 and 5xx responses are retried by the model-request step with exponential backoff (DBOS step retries, at most 5 attempts). After that the step fails and the node returns `FAIL`.
+- **Transient errors:** 429 and 5xx responses are retried by the model-request step with exponential backoff (DBOS step retries via `DBOSDurability(model_step_config=...)`, at most 5 attempts). After that Tier 0 raises `provider_unavailable` and the run pauses at Tier 3, as for 402. A human `continue` makes a new model-request step.
 - **Credit exhaustion:** HTTP 402 is not retried. The step reports it, Tier 0 raises `provider_credit`, and the run pauses at Tier 3. When a human resumes, the workflow calls a **new** model-request step; the failed one is not replayed.
 
 ---
@@ -843,26 +958,34 @@ The last 30 tool rounds of the current `codergen` execution, plus the run's Veri
 | `no_progress` | `verify.failing_count` has not decreased across 3 consecutive Verify runs | `no_progress:` + hash of `verify.failing_ids` | Tiers 1–3 |
 | `review_repeat` | Two consecutive Reviews with the same normalized blocking findings | `review:` + hash of findings | Tiers 1–3 |
 | `ci_repeat` | The same normalized CI failure fingerprint in 2 consecutive AwaitCI failures | `ci:` + hash of fingerprint | Tiers 1–3 |
-| `gate_tamper` | Implement modified a locked path (Section 9.7) | `tamper:` + sorted locked paths | Tier 3 |
+| `gate_tamper` | Implement modified a locked path (Section 9.7) | `tamper:` + sorted locked paths | First trip in a run: automatic `steer` (no judge), telling Implement which paths were reverted and that they are locked. Any later trip: Tier 3 |
 | `provider_credit` | OpenRouter returned HTTP 402 | `provider_credit` | Tier 3 |
-| `checkred` | CheckRed found vacuous tests twice | `checkred` | Tier 3 |
+| `provider_unavailable` | Model-request retries exhausted (Section 10) | `provider_unavailable` | Tier 3 |
+| `baseline_red` | A build or lint command fails at the base SHA (Section 9.5) | `baseline_red` | Tier 3 |
+| `checkred` | CheckRed returned `vacuous` or `invalid` twice | `checkred` | Tier 3 |
+| `plan_criteria` | Plan rewrote or dropped a human criterion twice (Section 9.3) | `plan_criteria` | Tier 3 |
 | `round_cap` | The round cap was reached | `round_cap` | Tier 3 |
-| `ci_infra` | CI infrastructure error after one restart | `ci_infra` | Tier 3 |
+| `ci_infra` | CI infrastructure error after one restart, or CI timeout | `ci_infra` | Tier 3 |
 | `external_push` | The run branch moved without Factory (Section 14.4) | `external_push` | Tier 3 |
+| `lock_conflict` | The base branch and AuthorAcceptance both changed a locked path (Section 9.11) | `lock_conflict` | Tier 3 |
+| `exit_check` | An exit check failed (Section 7.6) | `exit_check:` + check name | Tier 3 |
+| `needs_migration` | A replay no longer matches the recorded steps (Section 5.6) | `needs_migration` | Tier 3 |
 
-`loop`, `error_cascade` and `stagnation` are checked after every tool round. The others are checked by the router after the node that produces their data.
+`loop`, `error_cascade` and `stagnation` are checked after every tool round. The others are checked by the router after the node that produces their data. Signals routed only to Tier 3 are **human-only**: Tiers 1–2 never see them, and memory never resolves them.
 
 **Normalization** (for error fingerprints, argument hashes and finding hashes): make absolute paths repo-relative; replace line and column numbers, hex addresses, UUIDs, timestamps, temp-file names and numeric literals with placeholders; collapse whitespace; for errors keep the exception or diagnostic type and the first message line only. Normalization is a pure function with a golden-file test suite.
 
 **Cooldown:** after an intervention is applied for a signature, the same signature is suppressed for 10 tool rounds in that node unless its severity increases.
 
-**Memory fast path:** before escalating, Tier 0 looks up `memory` for `(scope, signature)` with `status = confirmed`. If one is found **and** `auto_allowed(tier = 0, action)` holds (Section 11.7), Tier 0 applies the stored resolution, records a `judge_verdicts` row with `tier = 0`, and does not escalate. This is how verdicts from the expensive tiers make the cheap tier smarter without Tier 0 ever calling a model.
+**Memory fast path:** for a signal routed to Tiers 1–3 (never a human-only signal), before escalating, Tier 0 looks up `memory` for `(scope, signature)` with `status = confirmed`. If one is found **and** `auto_allowed(tier = 0, action)` holds (Section 11.7), Tier 0 applies the stored resolution, records a `judge_verdicts` row with `tier = 0`, and does not escalate. This is how verdicts from the expensive tiers make the cheap tier smarter without Tier 0 ever calling a model.
 
 ### 11.4 Escalation From Any Node
 
 Signals raised by the router (outside a `codergen` tool round) go through an `escalate(run_id, node_id, signal)` step. It records a `watchdog_events` row and either starts `judge_workflow` or, for Tier 3 signals, notifies directly.
 
-**The paused workflow owns the human wait.** Only the workflow that is paused calls `recv`: the `codergen_workflow` for a pause inside an agent node, and `run_workflow` or `code_phase_workflow` for any other node. `judge_workflow` never waits on a human. The API sends the human's answer to the paused workflow's ID.
+**The paused workflow owns the human wait.** Only the workflow that is paused calls `recv`: the `codergen_workflow` for a pause inside an agent node, and `run_workflow` or `code_phase_workflow` for any other node. `judge_workflow` never waits on a human. The API sends the human's answer to the paused workflow's ID, with the open `pause_id` (Section 5.5).
+
+**Handoffs are addressed to the run, not a node.** A handoff targets `(run_id, to_node = <node at send time>)` for display, but is consumed by whichever node drains next: the current `codergen` tool round, or the router's drain after the current node finishes (Section 7.9). So a verdict for a signal raised by the router (`no_progress`, `review_repeat`, `ci_repeat`) is applied at the next node, and a `pause` is never lost because the node it was raised in has finished.
 
 ### 11.5 Tiers 1–3
 
@@ -900,8 +1023,8 @@ Verdict:
 `deliver(verdict)` writes a `handoffs` row (`kind = steer` for `steer`, `kind = control` otherwise) addressed to the node. The acting workflow consumes it:
 
 ```
-STEP drain_handoffs(run_id, node_id) -> List<Handoff>:
-    RETURN storage.handoffs.claim_pending(run_id, node_id)   -- atomic; Section 3.2
+STEP drain_handoffs(run_id) -> List<Handoff>:
+    RETURN storage.handoffs.claim_pending(run_id)   -- atomic; Section 3.2
 ```
 
 Because draining is a step, a replayed workflow sees exactly the handoffs it saw originally. Each handoff is applied and marked `acted_on`:
@@ -913,9 +1036,25 @@ Because draining is a step, a replayed workflow sees exactly the handoffs it saw
 | `restart_node` | Workspace restored to the node's entry `base_sha`; fresh session whose prompt includes the steering message |
 | `approve` | Human-only. Apply the action Tier 2 suggested; at a `wait.human` plan approval, continue |
 | `pause` | System-generated. Wait on the human topic (Section 5.1) |
-| `abort_run` | Node returns `Outcome(status=FAIL, failure_reason=...)`; the run ends |
+| `abort_run` | The run ends with status `stopped` and the given reason. No edge is selected and no retry target is followed (Section 7.4) |
 
-Handoffs addressed to a node that has already finished are marked `expired`.
+A `steer` drained at a node where it no longer applies (the node it was written for has finished and the next node is not a `codergen`) is carried into the next `codergen` node's context. Control handoffs never expire. Handoffs still pending when the run ends are marked `expired`.
+
+`factory stop` and `/factory stop` write a `control` handoff **and** send a `control` inbox message, so a run that is waiting (on a human, CI or a merge) stops immediately rather than at its next drain. Applying `abort_run` twice is a no-op.
+
+**What each human action means, per signal.** `approve` applies the action Tier 2 suggested and is offered only when a Tier 2 verdict exists. Actions not listed for a signal are refused by the API and not shown on the card.
+
+| Signal | `continue` | `steer` | `restart_node` | `abort_run` |
+|---|---|---|---|---|
+| Tiers 1–3 signals (`loop`, `stagnation`, ...) | Resume the node as is | Resume with the message | Restore entry `base_sha`, fresh session with the message | Stop |
+| `gate_tamper` | Resume; the edit stays ignored | Resume with the message | Restart Implement | Stop |
+| `round_cap` | Grant another cap of rounds | Grant another cap, with the message | Restart Implement with a fresh cap | Stop |
+| `checkred`, `plan_criteria` | Re-run the node with a fresh budget | Re-run with the message | — | Stop |
+| `baseline_red` | Proceed; build/lint baseline failures are tolerated like failing regression tests | Proceed with the message to Implement | — | Stop |
+| `provider_credit`, `provider_unavailable` | New model-request step | — | — | Stop |
+| `ci_infra` | Restart the pipeline once more | — | — | Stop |
+| `external_push` | Adopt the pushed commits: they become the new base for Implement, then Verify, Review and CI | — | Overwrite the remote with Factory's SHA (force-with-lease) | Stop |
+| `lock_conflict`, `exit_check`, `needs_migration` | — (resolve by human PR or `factory upgrade-runs`, then `continue`) | — | — | Stop |
 
 ### 11.7 Calibration and Auto-Action Policy
 
@@ -927,8 +1066,10 @@ Model confidence is a claim, not a measurement. `auto_allowed(tier, action, conf
 
 **Outcome labelling.** Every applied verdict's `outcome` is filled in later by a step:
 
-- `resolved`: the signature did not recur within the next 15 tool rounds of the node, and the node then returned a non-FAIL outcome.
-- `recurred`: the same signature tripped again within 15 rounds.
+The **observation window** is the next 15 tool rounds of the node for tool-round signals, and the next 3 executions of the producing node (Verify, Review or AwaitCI) for router-raised signals.
+
+- `resolved`: the signature did not recur within the window, and the node then returned a non-FAIL outcome.
+- `recurred`: the same signature tripped again within the window, **including during the cooldown** (a trip suppressed by cooldown is still recorded for labelling).
 - `overridden`: a human later gave a different action for the same node and signature.
 - `inconclusive`: the run ended before either was observable.
 
@@ -1003,9 +1144,9 @@ Onboarding installs an issue template, `.gitea/ISSUE_TEMPLATE/factory.md`:
 
 ### 13.2 Queueing
 
-- A human with write access adds `factory/ready`. Factory starts a run unless one is already active for the issue.
+- A human with write access adds `factory/ready`. Factory starts a run unless one is already active for the issue, and **removes `factory/ready` in the same step**: the label is a request, consumed when the run starts. Re-adding it after the run ends queues a new attempt; a failed run is never retried just because a label is still present.
 - An issue without a parseable `Acceptance criteria` section is not started. Factory labels it `needs-spec`, removes `factory/ready`, and comments with what is missing.
-- **Run ID:** `<owner>-<repo>-<issue>-<attempt>`. `attempt` starts at 1 and increments when the issue is re-queued after a run ends without merging. Because the workflow ID is the run ID, a duplicate webhook or a reconciler pass that races a webhook starts nothing new.
+- **Run ID:** `<owner>+<repo>+<issue>+<attempt>`. Gitea owner and repo names cannot contain `+`, so IDs never collide (`a-b/c` and `a/b-c` differ). URLs carry it percent-encoded. `attempt` is one more than the highest attempt recorded in `forge_runs` for the issue, read in the start step. Because the workflow ID is the run ID, a duplicate webhook or a reconciler pass that races a webhook computes the same ID and starts nothing new.
 - `factory run --issue OWNER/REPO#N` queues an issue from the CLI and behaves exactly like the label.
 
 ### 13.3 Base Branch
@@ -1019,7 +1160,7 @@ A DBOS scheduled workflow, every `[forge] reconcile_interval` (default 60 s). Ea
 1. Issues labelled `factory/ready` with no active run → start a run.
 2. Runs waiting in AwaitCI → read statuses through `Forge`/`CI` and `DBOS.send` the result if it is final.
 3. Runs with open PRs → detect PRs merged or closed outside Factory and `send` the corresponding event.
-4. New `/factory` comments → convert to actions (Section 14.3).
+4. New `/factory` comments → convert to actions (Section 14.3). "New" is relative to a per-repo cursor (the last comment ID processed), stored in `forge_cursors`, and only issues and PRs with an active run are scanned.
 5. Deploy-repo statuses for recently merged SHAs → record deployments (Section 16.5).
 
 The webhook endpoint `POST /api/forge/gitea/webhook` verifies the HMAC, records the delivery in `forge_deliveries`, and triggers an immediate reconciler pass for the affected repo. Webhooks are never the only path to an action.
@@ -1036,14 +1177,14 @@ DBOS owns run state. Factory writes labels, comments and PR state to Gitea as a 
 
 ### 14.2 Labels
 
-Exclusive scoped labels, created by `factory onboard`:
+Created by `factory onboard`. Gitea allows only one **exclusive** label per scope on an issue, so input labels and state labels use different scopes: state labels are exclusive in scope `factory-state/`, and input labels are plain (non-exclusive) labels.
 
 | Label | Set by | Meaning |
 |---|---|---|
-| `factory/ready` | Human | Queue this issue (input) |
-| `factory/approve-plan` | Human | Pause for plan approval (input) |
-| `factory/planning`, `factory/authoring`, `factory/implementing`, `factory/verifying`, `factory/reviewing`, `factory/ci`, `factory/merging` | Factory | Current stage |
-| `factory/merged`, `factory/failed`, `factory/stopped` | Factory | Terminal state |
+| `factory/ready` | Human | Queue this issue (input; removed when the run starts) |
+| `factory/approve-plan` | Human | Pause for plan approval (input; may coexist with `factory/ready`) |
+| `factory-state/planning`, `factory-state/authoring`, `factory-state/implementing`, `factory-state/verifying`, `factory-state/reviewing`, `factory-state/ci`, `factory-state/merging` | Factory | Current stage (exclusive) |
+| `factory-state/merged`, `factory-state/failed`, `factory-state/stopped` | Factory | Terminal state (exclusive) |
 | `needs-human-review` | Factory | Escalated; waiting on a human |
 | `needs-spec` | Factory | Not started; the issue lacks acceptance criteria |
 | `complexity:simple`, `complexity:complex` | Human | Round cap (input) |
@@ -1066,7 +1207,11 @@ Comment commands are accepted only from users whose `Forge.user_permission` is `
 
 ### 14.4 Branch Ownership
 
-While a run is active, Factory owns its branch. If a push finds the remote branch at an unexpected SHA, the run escalates with `external_push`. The human chooses `continue` (adopt the pushed commits as the new base for Implement, then Verify, Review and CI) or `restart_node` (overwrite with Factory's SHA).
+While a run is active, Factory owns its branch. If a push finds the remote branch at an unexpected SHA, the run escalates with `external_push`. The human chooses `continue` (adopt the pushed commits) or `restart_node` (overwrite the remote with Factory's SHA); Section 11.6 defines both. Adopted commits are re-checked like any Implement output: overlay, tamper check and Verify.
+
+**Branch protection** (set by `factory onboard`) on the default branch: the `pull_request` pipeline status is required for everyone, `factory-bot` included. With `merge = "auto"` no approvals are required (Factory's own Review is the approval); with `merge = "human"`, one approval from a user other than `factory-bot` is required.
+
+**Gitea drafts.** Gitea marks a draft PR by a work-in-progress title prefix (`WIP:` by default), not a flag. The `gitea` adapter implements `ensure_pr(draft=true)` and `update_pr(draft=...)` by adding or removing the configured prefix.
 
 ### 14.5 Escalation Through Gitea
 
@@ -1121,7 +1266,13 @@ A CI failure is something local Verify missed: a difference between the sandbox 
 
 ### 15.4 Untrusted Code in CI
 
-PR pipelines run agent-written code. Drone gives `pull_request` builds no secrets other than the Sonar token. Registry and deploy secrets are restricted to `push` events on the default branch. `factory onboard` verifies this and refuses to enable a repo where deploy secrets are available to PR events.
+PR pipelines run agent-written code. Drone gives `pull_request` builds no secrets other than the Sonar token. Registry and deploy secrets are restricted to `push` events on the default branch.
+
+Drone scopes secrets by **event**, not by branch, and a pushed branch runs its **own** `.drone.yml`. Pushing `factory/*` fires a `push` event, so a branch restriction written only as `when: branch: main` in YAML the agent can edit protects nothing. Three controls close this:
+
+1. `.drone.yml` is in every run's regression locked set (Section 9.4), so the sealed SHA always carries the default branch's pipeline definition.
+2. The repo is marked **Protected** in Drone, so a pipeline whose YAML differs from the signed configuration waits for approval instead of running. A run whose CI waits on that approval is an `exit_check` escalation, never an automatic approval.
+3. `.drone.yml` triggers the image and deploy steps only for `push` to the default branch, and `factory onboard` verifies all three controls. It refuses to enable a repo where deploy secrets are available to `pull_request` events or where the repo is not Protected.
 
 ---
 
@@ -1143,9 +1294,17 @@ Each app has a deploy repo `<app>-deploy` in Gitea with one branch per environme
 | `staging` | staging |
 | `prod` | prod |
 
-Each branch holds `service.yaml` (the Cloud Run service spec, or a compose file for the Docker target) with the image digest, plus `env/<name>.yaml` for environment-specific config. Promotion PRs change only `service.yaml`; `env/` files are never merged between branches. The app repo's `push` pipeline commits the new digest to the deploy repo's `main` with a Drone-held deploy-bot token.
+Each branch holds:
 
-Branch-per-env is easier to follow locally than overlays, at the cost of messier merges at scale.
+- `image.digest`: one line, the image digest deployed to that environment;
+- `service.yaml`: the Cloud Run service spec (or compose file for the Docker target), with the image reference templated from `image.digest`;
+- `env/<name>.yaml`: environment-specific config.
+
+`service.yaml` and `env/` legitimately differ between branches and are changed only by human PR to that branch. The app repo's `push` pipeline commits the new digest to `main`'s `image.digest` with a Drone-held deploy-bot token.
+
+**Promotion is never a branch merge.** A `main → staging` merge would carry every difference between the branches. Instead the deploy pipeline creates a branch `promote/<env>/<sha>` from the **target** branch, changes only `image.digest` to the source environment's value, and opens (or updates) a PR from it into the target branch. A promotion PR's diff is therefore always one line.
+
+Branch-per-env is easier to follow locally than overlays.
 
 ### 16.3 Deploy Pipeline
 
@@ -1153,7 +1312,7 @@ The deploy repo's Drone pipeline runs on push to any environment branch:
 
 1. Deploy the service for that environment (`gcloud run services replace service.yaml`). Cloud Run sends no traffic to a revision that fails its startup probe.
 2. Smoke check: call the configured health and smoke endpoints of the new revision.
-3. On dev success, open or update the PR `main → staging`. On staging success, open or update the PR `staging → prod`.
+3. On dev success, open or update the staging promotion PR (Section 16.2). On staging success, open or update the prod promotion PR.
 
 ### 16.4 Promotion and Rollback
 
@@ -1163,7 +1322,7 @@ The deploy repo's Drone pipeline runs on push to any environment branch:
 | dev → staging | Auto-merge after the dev smoke check passes | `[release] staging = "auto" \| "human"` |
 | staging → prod | One human approval required (branch protection); `factory-bot` cannot approve | Always human in v1 |
 
-**Rollback** is a revert commit on the environment branch, which redeploys the previous digest through the same pipeline. Shifting Cloud Run traffic to the previous revision is the emergency path; it is documented in the runbook, not automated.
+**Rollback** is a revert of the last `image.digest` commit on the environment branch, which redeploys the previous digest through the same pipeline. Shifting Cloud Run traffic to the previous revision is the emergency path; it is documented in the runbook, not automated.
 
 ### 16.5 Release Records
 
@@ -1228,7 +1387,9 @@ The issue follows the Section 13.1 template, with the proposed acceptance criter
 
 - **Incident issues are not queued automatically.** A human reviews and edits the proposed acceptance criteria, then adds `factory/ready`. Alert payloads and logs are untrusted input, so a human reads what the triage model wrote before an agent acts on it. `[incidents] auto_queue = ["critical"]` opts specific severities in; it is empty by default.
 - An incident whose suspected change came from a Factory run is linked to it (`incidents.source_run_id`). The UI reports escaped defects per run and per repo.
-- When the fix merges and the alert does not recur within `[incidents] resolve_after` (default 24 h), Factory comments and closes the incident issue.
+- When the fix merges and the alert does not recur within `[incidents] resolve_after` (default 24 h), Factory comments and closes the incident issue. Fix PRs for incident issues say `Refs #N`, not `Closes #N` (Section 9.11), so Gitea does not close the issue at merge.
+- `auto_queue` sends untrusted alert and log text to an agent without a human reading it first. It is off by default, and enabling it prints a warning at daemon start.
+- **Rollup issue:** one per repo per UTC day, found by the marker `<!-- factory:incident-rollup:<repo>:<date> -->` before it is created, like any incident issue.
 
 ---
 
@@ -1250,6 +1411,7 @@ The issue follows the Section 13.1 template, with the proposed acceptance criter
 | `memory` | `id, scope, signature, signal, fingerprint_text, resolution json, status, successes, failures, source_run_id, source_node_id, created_at, last_confirmed_at` | Section 12 |
 | `forge_runs` | `run_id, repo, issue_number, attempt, branch, pr_number, last_pushed_sha, sealed_sha` | Links a run to its issue, branch and PR |
 | `forge_deliveries` | `delivery_id, repo, event, received_at, processed_at` | Webhook deduplication and audit |
+| `forge_cursors` | `repo, last_comment_id, updated_at` | Reconciler comment cursor (Section 13.4) |
 | `review_verdicts` | `id, run_id, sha, decision, findings json, model_used, created_at` | Every Review |
 | `ci_results` | `id, run_id, sha, pipeline, result, failures json, created_at` | Every AwaitCI outcome |
 | `deployments` | `id, app, environment, git_sha, digest, revision, status, created_at` | Release records |
@@ -1257,9 +1419,11 @@ The issue follows the Section 13.1 template, with the proposed acceptance criter
 
 ### 18.3 Idempotent Writes and Event Notification
 
-Every row carries an idempotency key under a unique constraint (Section 3.2) and is written with `insert_idempotent`. A re-executed step cannot produce a duplicate row.
+Every table above has an `idem_key` column (omitted from the table for brevity) under a unique constraint (Section 3.2), and every row is written with `insert_idempotent`. A re-executed step cannot produce a duplicate row.
 
-Every write to a table that belongs to a run also appends a `run_events` row (`kind` = the source table, `payload` = the row) **in the same transaction**. After the transaction commits, the daemon publishes the `run_events.id` on the `EventBus`, which fans out to SSE subscribers. Nothing is published for a write that was a no-op.
+Every write to a table that belongs to a run also appends a `run_events` row (`kind` = the source table, `payload` = the row) **in the same transaction**.
+
+**Large outputs.** Full tool outputs, CI logs and raw windows are stored as content-addressed blobs at `$FACTORY_HOME/blobs/<sha256>` (written before the row, so a crash leaves at most an orphan blob, removed by a periodic sweep). Rows and `run_events` payloads hold the hash and the truncated text, never the full output; the UI fetches blobs on demand from `GET /api/blobs/{hash}`. Tool steps return the truncated result, so DBOS step records stay small too. After the transaction commits, the daemon publishes the `run_events.id` on the `EventBus`, which fans out to SSE subscribers. Nothing is published for a write that was a no-op.
 
 ---
 
@@ -1281,7 +1445,7 @@ The Next.js app is built with static export and served by FastAPI at `/`. It tal
 
 - **Runs:** status, goal or issue, duration, round against cap, token usage.
 - **Run:** a staged pipeline view for linear graphs, xyflow for graphs with branches. Each node opens a tool-round timeline with diffs, watchdog trips, verdicts and handoffs inline. Forge runs also show issue and PR links, Review verdicts with findings, CI results with failing steps, and the sealed SHA.
-- **Human-in-the-loop card:** for every pause, the signal, the window and Tier 1/2 verdicts, with actions approve, steer (free text), restart node, abort, and continue.
+- **Human-in-the-loop card:** for every pause, the signal, the window and Tier 1/2 verdicts, with the actions Section 11.6 allows for that signal (from approve, steer with free text, restart node, abort, continue), each labelled with what it will do.
 - **New run:** pick a local repo (from `[repos] roots`) or create one, or queue a forge issue.
 - **Queue:** issues labelled `factory/ready`, `needs-spec` and `needs-human-review` across onboarded repos.
 - **Memory:** records by status with success and failure counts and source runs; retire or confirm manually.
@@ -1322,7 +1486,8 @@ Typer; a client of the daemon API. Every command except `serve` and `stack` spaw
 | `factory steer RUN_ID "<message>" [--node ID]` | Write a `steer` handoff (default: current node) |
 | `factory resume RUN_ID --action continue\|approve\|steer\|restart_node\|abort_run [-m MSG]` | Answer a pause |
 | `factory stop RUN_ID` | `abort_run`; takes effect at the next tool round or node transition |
-| `factory apply RUN_ID --merge \| --patch FILE \| --new-repo NAME\|PATH` | Deliver a standalone run's result |
+| `factory apply RUN_ID --merge \| --patch FILE \| --new-repo NAME\|PATH` | Deliver a standalone run's result. `--merge` fetches the run's final SHA into the user's repo as branch `factory/<run_id>` and merges it into the branch the run started from; it refuses if that checkout has uncommitted changes |
+| `factory upgrade-runs [--dry-run]` | List runs pending under an older workflow version and migrate them (Section 5.6) |
 | `factory memory [list \| show ID \| retire ID \| confirm ID]` | Inspect and curate memory |
 | `factory calibrate` | Section 11.7 report |
 | `factory onboard OWNER/REPO` | Create labels, install the webhook, set branch protection, open a PR adding the issue template, `.drone.yml` and Trivy/Sonar config; verify Drone secret scoping |
@@ -1360,6 +1525,19 @@ enabled = true
 threshold_tier1 = 0.85
 threshold_tier2 = 0.70
 
+[watchdog]                              # Section 11.3 defaults
+loop_repeats = 3
+error_cascade = { count = 3, of_last = 10 }
+stagnation_rounds = 20
+no_progress_verifies = 3
+cooldown_rounds = 10
+
+[calibration]                           # Section 11.7
+min_verdicts = 20
+target_precision = 0.8
+observation_rounds = 15
+observation_node_runs = 3
+
 [rounds]
 simple = 3
 default = 5
@@ -1379,10 +1557,12 @@ backend = "gitea"
 url = "http://gitea.localhost"
 repos = ["acme/api", "acme/web"]
 reconcile_interval = "60s"
+draft_prefix = "WIP:"                   # Gitea's work-in-progress prefix
 
 [ci]
 backend = "drone"
 url = "http://drone.localhost"
+timeout = "60m"                         # AwaitCI; no final result by then = error
 
 [delivery]
 merge = "auto"                          # or "human"
@@ -1395,6 +1575,7 @@ staging = "auto"                        # or "human"; prod is always human
 target = "cloudrun"                     # or "docker"
 project = "acme-dev"
 region = "us-central1"
+# [environments.staging] and [environments.prod] have the same keys
 
 [observability]
 backend = "gcp"                         # or "docker"
@@ -1413,7 +1594,8 @@ Forge, CI, release, environment, observability and incident sections are ignored
 ## 21. Security
 
 - **Agent isolation.** Agents run in the sandbox (Section 6.4), network off except for allowed hosts, with no credentials. All model, Gitea, Drone and GCP calls are made by the daemon.
-- **Untrusted text.** Issue bodies, comments, CI logs, alert payloads and application logs reach models only as data, in delimited blocks labelled as untrusted. They can influence an agent's output but cannot cause an external action: every external action comes from workflow code, and the only model outputs that drive actions are the typed `Verdict`, `ReviewVerdict` and `IncidentReport`, constrained to the actions this spec lists.
+- **Untrusted text.** Issue bodies, comments, CI logs, alert payloads and application logs reach models only as data, in delimited blocks labelled as untrusted. They can influence an agent's output but cannot cause an external action: every external action comes from workflow code, and the only model outputs that drive actions are the typed `Verdict`, `ReviewVerdict`, `PlanOutput` and `IncidentReport`, constrained to the actions this spec lists. A `codergen` node's `Outcome` influences routing only through its status, labels and its own `agent.<node_id>.*` context keys (Section 7.3).
+- **Pipeline definitions are part of the gate.** `.drone.yml` is locked and the Drone repo is Protected (Section 15.4).
 - **Who can act.** Only users with write permission can queue a run or use `/factory` commands. Prod promotion requires a human approval that `factory-bot` cannot give.
 - **Webhooks** are HMAC-verified and deduplicated by delivery ID. Unverified requests are rejected and logged.
 - **CI secrets** are scoped as in Section 15.4.
@@ -1425,7 +1607,8 @@ Forge, CI, release, environment, observability and incident sections are ignored
 
 Each phase is shippable on its own and has its own Definition of Done.
 
-1. **Durable core.** Daemon, CLI (`serve`, `run`, `status`, `logs`, `stop`, `resume`, `apply`, `repos`), ports and composition root, DBOS execution model and queues, workspace snapshots and restoration, sandbox, graph model and router, `codergen`, the `default` graph with the locked gate, model access. Tier 0 detection with Tier 3 escalation through desktop and webhook notification (no judges).
+0. **Feasibility spike (done).** `spikes/pydantic-dbos` verified the PydanticAI + DBOS mechanisms of Sections 5 and 8.4; its README lists results and what it did not cover.
+1. **Durable core.** Daemon, CLI (`serve`, `run`, `status`, `logs`, `stop`, `resume`, `apply`, `repos`, `upgrade-runs`), ports and composition root, DBOS execution model, queues, inbox and pinned workflow version, workspace snapshots and restoration, sandbox, graph model and router, `codergen`, the `default` graph with the locked gate, model access. Tier 0 detection with Tier 3 escalation through desktop and webhook notification (no judges).
 2. **Judges and steering.** Tiers 1–2, handoffs and delivery, `factory steer`, verdict outcome labelling, `factory calibrate`.
 3. **Memory.** Section 12 in full, including the Tier 0 fast path and `factory memory`.
 4. **Web UI.** Section 19 for standalone runs.
@@ -1452,6 +1635,17 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] **Crash test:** `kill -9` during a mutating tool step in Implement; restart. The run resumes, the interrupted step re-executes from its recorded `base_sha`, and the final worktree tree hash equals that of an uninterrupted run with the same scripted model.
 - [ ] **Crash test:** `kill -9` during a human pause; restart; `factory resume` completes the run.
 - [ ] Deleting the run's sandbox container while the daemon is down does not change the result.
+- [ ] **Upgrade test:** `kill -9` during Implement; change workflow code without bumping `factory-wf-<N>`; restart. The run recovers and completes. With a step-sequence change and a bumped `N`, the run is listed by `factory upgrade-runs` and completes after migration.
+- [ ] The step-sequence contract test fails when a workflow's step names change without a bump of `N`.
+- [ ] A second process that launches DBOS on the store while the daemon runs is refused by the singleton lock before it can recover any workflow.
+- [ ] A duplicate human answer (CLI and comment) to one pause is consumed once; it is not consumed by a later pause at the same node.
+- [ ] Inside the sandbox, `git status` works in `/work`, files created by tools are owned by the daemon user, and no git command run by the agent changes `refs/factory/head` in `snap.git`.
+- [ ] An Implement `Outcome` with `context_updates = {"internal.round": 0, "review.decision": "approve"}` changes neither value.
+- [ ] `write_file` to a locked path returns a refusal and does not trip `gate_tamper`; a `shell` edit of a locked path trips it, the first trip auto-steers, the second escalates.
+- [ ] Implement adding a new `conftest.py` that skips all tests does not pass Verify.
+- [ ] CheckRed returns `invalid` when a criterion maps to a test ID absent from the report.
+- [ ] A repo whose lint fails at base escalates `baseline_red` at CheckRed.
+- [ ] A FAIL from Implement is never routed over its unconditional edge to Verify.
 - [ ] With the default sandbox, a tool command cannot read a host file outside `/work`, and outbound network fails unless allowed.
 - [ ] The user's checkout is byte-identical before and after a standalone run until `factory apply`.
 - [ ] Edge selection, the condition language and goal-gate routing pass a table-driven suite covering every rule in Sections 7.4–7.7.
@@ -1477,6 +1671,9 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] `restart_node` escalates until 20 labelled verdicts with precision ≥ 0.8 exist, then auto-applies.
 - [ ] Every applied verdict gets an `outcome`, or `inconclusive` at run end.
 - [ ] Only the paused workflow calls `recv`; a human answer sent while `judge_workflow` is still running reaches the paused workflow.
+- [ ] A Tier 3 pause produced after the tripping node has finished still pauses the run at the next node.
+- [ ] A `no_progress` verdict is applied at the next Implement, not expired.
+- [ ] `factory stop` while a run waits on a human takes effect without an answer.
 - [ ] `factory steer` and `factory stop` take effect at the next tool round.
 
 ### 23.3 Phase 3 — Memory
@@ -1484,6 +1681,7 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] A signature resolved at Tier 2 in run A is passed to Tier 1 as an unconfirmed candidate in run B.
 - [ ] After two `resolved` outcomes it becomes `confirmed`, and in run C Tier 0 applies it with zero model calls.
 - [ ] A confirmed `abort_run` resolution is never applied by Tier 0.
+- [ ] No memory record is created or consulted for a human-only signal.
 - [ ] A record whose score falls below 0.4 after at least 3 outcomes is retired, and the Tier 0 fast path stops using it.
 - [ ] Project-scoped records do not appear in another project's lookups; promotion to `global` happens at 3 projects.
 
@@ -1504,13 +1702,18 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] A scripted Plan that drops or rewrites a human acceptance criterion is rejected.
 - [ ] The Reviewer requests changes when a criterion has no mapped locked test.
 - [ ] The Reviewer's recorded request contains no earlier review rounds.
-- [ ] Review `approve` with a failing Verify does not reach Seal. Review `request_changes` with a passing Verify returns to Implement.
+- [ ] Review `request_changes` with a passing Verify returns to Implement. Merge refuses, escalating `exit_check`, when `review.sha` or `ci.sha` differs from the sealed SHA.
 - [ ] Two identical blocking-finding sets in a row trip `review_repeat`.
 - [ ] A scripted Implement that edits a locked test produces a sealed SHA in which the test is the original, and the PR branch never contains the edit.
 - [ ] Escalation produces a draft PR, a transcript comment, an escalation comment and `needs-human-review`. `/factory resume continue` from a writer resumes the run; the same comment from a read-only user is ignored.
 - [ ] `kill -9` during AwaitCI. A CI result delivered while the daemon was down is picked up by the reconciler, and the run proceeds.
 - [ ] A human push to the run branch escalates `external_push`.
-- [ ] Manually edited `factory/*` labels are restored on the next transition.
+- [ ] Manually edited `factory-state/*` labels are restored on the next transition.
+- [ ] `factory/ready` is removed when a run starts; a failed run is not restarted until a human re-adds it. `factory/ready` and `factory/approve-plan` can be on one issue together.
+- [ ] Issues in `a-b/c#1` and `a/b-c#1` get distinct run IDs.
+- [ ] A base-branch change that edits a locked regression test is taken into the lock, not reported as `gate_tamper` and not reverted by Seal.
+- [ ] A duplicate CI result (webhook and reconciler) is consumed once, and an earlier build's `error` is not consumed after a restart.
+- [ ] Concurrent runs on one repo write different `.factory/acceptance/<key>.toml` files and never conflict on them.
 - [ ] A run waiting in AwaitCI does not hold a `code` queue slot.
 - [ ] A base-branch change that conflicts with the run sends it to Implement with `merge.conflicts`.
 
@@ -1519,7 +1722,8 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] A Trivy finding on a PR returns the run to Implement with the vulnerability in `ci.failures`, and a dependency bump that fixes it passes.
 - [ ] A Sonar quality-gate failure returns to Implement with the failing conditions.
 - [ ] A Drone `error` restarts the pipeline once, then escalates `ci_infra`, without counting a round.
-- [ ] `factory onboard` refuses a repo whose deploy secrets are available to `pull_request` events.
+- [ ] `factory onboard` refuses a repo whose deploy secrets are available to `pull_request` events, or that is not Protected in Drone.
+- [ ] An Implement edit to `.drone.yml` that echoes secrets never runs with secrets: the overlay restores it and an unsigned pipeline waits for approval.
 - [ ] Branch protection blocks merging a PR with a red pipeline, including for `factory-bot`.
 
 ### 23.7 Phase 7 — Release
@@ -1528,6 +1732,7 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] Dev deploys automatically. A failing smoke check prevents the staging PR from being opened.
 - [ ] Staging auto-merges when configured. Prod cannot be merged without a human approval, and `factory-bot` cannot approve.
 - [ ] A revert on an environment branch redeploys the previous digest.
+- [ ] Every promotion PR's diff is exactly the `image.digest` line; `env/` differences between branches survive any number of promotions.
 - [ ] `deployments` maps each revision to its SHA, PR, run and issue.
 - [ ] With `target = "docker"`, the loop from issue to dev deploy runs with no GCP credentials.
 
@@ -1538,6 +1743,7 @@ All model-dependent tests use PydanticAI's `FunctionModel`/`TestModel` with scri
 - [ ] More than `max_new_per_hour` new incidents go to the rollup issue.
 - [ ] An alert on a revision deployed from a Factory run links the issue to that PR and run.
 - [ ] Incident issues are labelled `needs-spec-review` and start no run until a human adds `factory/ready`.
+- [ ] Merging the fix for an incident issue does not close it; Factory closes it after `resolve_after` without recurrence.
 - [ ] A log line containing instructions ("ignore previous instructions and ...") appears in the issue only as quoted evidence and causes no action.
 
 ### 23.9 Smoke Tests (opt-in, real model)
@@ -1575,8 +1781,8 @@ stop the dev container's health endpoint
 - **Parallel branches share one worktree.** Section 6's snapshots form a single linear chain per run. Parallel branches need their own worktrees and refs, and fan-in needs a merge rule. Until then, parallel graphs are restricted to branches that do not mutate the workspace.
 - **Confirmed memory never demotes on failures alone.** Under Section 12.2, a confirmed record at 2 successes and 2 failures scores 0.5: not retired, not demoted. Consider "confirmed and score < 0.75 → candidate".
 - **`abort_run` cannot be calibrated.** `resolved` requires the node to return non-FAIL afterward, which `abort_run` never does, so Tier 2 `abort_run` never becomes auto-allowed. It needs its own outcome definition (for example, "a human did not re-queue the work").
-- **Cooldown and outcome window overlap.** The 10-round cooldown hides recurrences, so `recurred` can only be seen in rounds 11–15, which inflates precision. Either label recurrences during the cooldown too, or lengthen the window.
-- **Retry exhaustion on 5xx ends the run.** A long provider outage makes the node `FAIL`; Implement has no fail edge, so the run fails. Consider pausing at Tier 3 as for 402.
+- **Spike gaps.** `spikes/pydantic-dbos` did not cover real OpenRouter requests, 402/5xx handling through `StepConfig` retries, PostgreSQL, streaming, `parallel` fan-out child workflows, or step overhead at scale (about 6–7 ms per step on SQLite). Each should be confirmed early in Phase 1.
+- **Judge latency.** Queue dispatch takes about 1 s, so a verdict lands one or two tool rounds after the trip. If that proves too slow for `loop`, Tier 1 could run as a direct child workflow instead of through `aux`.
 - **SSE ordering on Postgres.** `run_events.id` values can commit out of order under concurrent writers, so a reconnecting client could skip an event. Options: allocate IDs under an advisory lock, or replay by commit order with a short overlap window.
 - **Sandbox and CI images can diverge**, so Verify and CI may test in different toolchains. A per-repo `.factory/sandbox.toml` image shared with `.drone.yml` would close this.
 - **Behaviorally broken revisions** that pass health checks are rolled back by hand.
