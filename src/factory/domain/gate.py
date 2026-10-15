@@ -1,0 +1,329 @@
+"""The locked gate: verify.toml, JUnit reports, the locked set, CheckRed and Verify (spec Section 9).
+
+Everything here is pure; the engine runs commands and git, then calls these functions.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from factory.domain.globs import matches_any
+
+VERIFY_TOML = ".factory/verify.toml"
+PIPELINE_FILES = (".drone.yml", "trivy.yaml", "sonar-project.properties")
+STATUS_RANK = {"pass": 2, "skip": 1, "fail": 0}
+
+
+def acceptance_path(key: str) -> str:
+    return f".factory/acceptance/{key}.toml"
+
+
+# ---------------------------------------------------------------- verify.toml
+
+
+class VerifyCommand(BaseModel):
+    name: str
+    kind: str = "test"  # build | lint | test
+    run: str
+    report: str | None = None
+    timeout_ms: int = 600_000
+
+
+class VerifyConfig(BaseModel):
+    tests: list[str] = Field(default_factory=lambda: ["tests/**", "test/**", "**/*_test.*", "**/test_*.*"])
+    test_config: list[str] = Field(default_factory=list)
+    commands: list[VerifyCommand] = Field(default_factory=list)
+
+    @classmethod
+    def parse(cls, text: str) -> VerifyConfig:
+        data = tomllib.loads(text)
+        return cls.model_validate(data)
+
+
+class GateError(ValueError):
+    pass
+
+
+def parse_verify_toml(text: str | None) -> VerifyConfig:
+    if text is None:
+        raise GateError(f"{VERIFY_TOML} is missing")
+    try:
+        cfg = VerifyConfig.parse(text)
+    except Exception as exc:
+        raise GateError(f"{VERIFY_TOML} does not parse: {exc}") from exc
+    if not cfg.commands:
+        raise GateError(f"{VERIFY_TOML} declares no commands")
+    return cfg
+
+
+# ---------------------------------------------------------------- test IDs and JUnit
+
+
+def canonical_test_id(test_id: str) -> str:
+    """`tests/test_x.py::test_a` and `tests.test_x::test_a` name the same test."""
+    test_id = test_id.strip()
+    if "::" in test_id:
+        head, _, tail = test_id.partition("::")
+        head = re.sub(r"\.py$", "", head).replace("/", ".")
+        return f"{head}::{tail}"
+    return test_id
+
+
+def parse_junit(xml_text: str) -> dict[str, str]:
+    """Map canonical test ID -> pass | fail | skip. Raises ValueError if unparseable."""
+    root = ET.fromstring(xml_text)
+    results: dict[str, str] = {}
+    for case in root.iter("testcase"):
+        name = case.get("name", "")
+        classname = case.get("classname", "")
+        tid = canonical_test_id(f"{classname}::{name}" if classname else name)
+        status = "pass"
+        for child in case:
+            tag = child.tag.lower()
+            if tag in ("failure", "error"):
+                status = "fail"
+                break
+            if tag == "skipped":
+                status = "skip"
+        prev = results.get(tid)
+        results[tid] = status if prev is None else min(prev, status, key=STATUS_RANK.__getitem__)
+    return results
+
+
+@dataclass
+class CommandResult:
+    name: str
+    kind: str
+    exit_code: int
+    output: str = ""
+    report: dict[str, str] | None = None  # None: no parseable report
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "kind": self.kind, "exit_code": self.exit_code,
+                "output": self.output, "report": self.report}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> CommandResult:
+        return cls(d["name"], d["kind"], d["exit_code"], d.get("output", ""), d.get("report"))
+
+
+def collect_tests(results: Iterable[CommandResult]) -> dict[str, str]:
+    tests: dict[str, str] = {}
+    for r in results:
+        if r.kind != "test":
+            continue
+        if r.report is None:
+            tests[canonical_test_id(r.name)] = "pass" if r.exit_code == 0 else "fail"
+        else:
+            tests.update(r.report)
+    return tests
+
+
+# ---------------------------------------------------------------- acceptance mapping
+
+
+def parse_acceptance(text: str | None) -> dict[str, list[str]]:
+    if text is None:
+        raise GateError("acceptance mapping is missing")
+    try:
+        data = tomllib.loads(text)
+    except Exception as exc:
+        raise GateError(f"acceptance mapping does not parse: {exc}") from exc
+    criteria = data.get("criteria", data)
+    out: dict[str, list[str]] = {}
+    for cid, tests in criteria.items():
+        if isinstance(tests, str):
+            tests = [tests]
+        if not isinstance(tests, list):
+            raise GateError(f"criterion {cid!r} must map to a list of test IDs")
+        out[str(cid)] = [canonical_test_id(str(t)) for t in tests]
+    return out
+
+
+def acceptance_ids(mapping: Mapping[str, list[str]]) -> list[str]:
+    return sorted({t for tests in mapping.values() for t in tests})
+
+
+# ---------------------------------------------------------------- the locked set
+
+
+class Lock(BaseModel):
+    lock_sha: str
+    base_sha: str
+    key: str
+    acceptance: list[str]          # paths
+    regression: list[str]          # paths
+    test_config: list[str] = Field(default_factory=list)  # globs: new matching files are overlaid as absent
+    tests: list[str] = Field(default_factory=list)        # globs
+
+    @property
+    def paths(self) -> list[str]:
+        return sorted(set(self.acceptance) | set(self.regression))
+
+
+def compute_lock(
+    *,
+    key: str,
+    base_sha: str,
+    lock_sha: str,
+    base_files: Iterable[str],
+    changed_paths: Iterable[str],
+    verify_cfg: VerifyConfig,
+) -> Lock:
+    base_files = set(base_files)
+    acceptance = set(changed_paths)
+    acceptance.add(acceptance_path(key))
+    if VERIFY_TOML not in base_files:
+        acceptance.add(VERIFY_TOML)
+    regression = {p for p in base_files if matches_any(p, verify_cfg.tests + verify_cfg.test_config)}
+    if VERIFY_TOML in base_files:
+        regression.add(VERIFY_TOML)
+    regression.update(PIPELINE_FILES)
+    regression -= acceptance
+    return Lock(
+        lock_sha=lock_sha, base_sha=base_sha, key=key,
+        acceptance=sorted(acceptance), regression=sorted(regression),
+        test_config=list(verify_cfg.test_config), tests=list(verify_cfg.tests),
+    )
+
+
+def absent_overlay_paths(lock: Lock, files_now: Iterable[str], files_at_lock: Iterable[str]) -> list[str]:
+    """Paths to delete during the overlay: locked paths absent at lock_sha, and new test-config files."""
+    at_lock = set(files_at_lock)
+    out = set()
+    for p in files_now:
+        if p in at_lock:
+            continue
+        if p in lock.paths or matches_any(p, lock.test_config):
+            out.add(p)
+    return sorted(out)
+
+
+# ---------------------------------------------------------------- baseline, CheckRed and Verify
+
+
+class Baseline(BaseModel):
+    commands: dict[str, int] = Field(default_factory=dict)  # build/lint name -> exit code
+    tests: dict[str, str] = Field(default_factory=dict)     # regression test ID -> status
+
+    def failing_commands(self) -> list[str]:
+        return sorted(n for n, code in self.commands.items() if code != 0)
+
+
+def make_baseline(results: Iterable[CommandResult], acceptance: Iterable[str]) -> Baseline:
+    results = list(results)
+    acc = set(acceptance)
+    return Baseline(
+        commands={r.name: r.exit_code for r in results if r.kind in ("build", "lint")},
+        tests={t: s for t, s in collect_tests(results).items() if t not in acc},
+    )
+
+
+@dataclass
+class CheckRedResult:
+    result: str  # red | vacuous | invalid
+    passing: list[str] = field(default_factory=list)
+    invalid: list[str] = field(default_factory=list)
+
+
+def classify_check_red(
+    mapping: Mapping[str, list[str]],
+    criteria: Iterable[str],
+    results: Iterable[CommandResult],
+    acceptance_paths: Iterable[str],
+) -> CheckRedResult:
+    results = list(results)
+    invalid: list[str] = []
+    for cid in criteria:
+        if not mapping.get(cid):
+            invalid.append(f"criterion {cid} maps to no test")
+    for cid, tests in mapping.items():
+        if not tests and f"criterion {cid} maps to no test" not in invalid:
+            invalid.append(f"criterion {cid} maps to no test")
+    tests = collect_tests(results)
+    ids = acceptance_ids(mapping)
+    passing = sorted(t for t in ids if tests.get(t) == "pass")
+    if passing:
+        return CheckRedResult("vacuous", passing=passing, invalid=invalid)
+    missing = [t for t in ids if t not in tests]
+    if missing:
+        invalid.extend(f"test {t} is absent from the report" for t in missing
+                       if not _compile_failure(t, results, acceptance_paths))
+    if invalid:
+        return CheckRedResult("invalid", invalid=invalid)
+    return CheckRedResult("red")
+
+
+def _module_of(test_id: str) -> str:
+    return test_id.split("::", 1)[0]
+
+
+def _compile_failure(test_id: str, results: list[CommandResult], acceptance_paths: Iterable[str]) -> bool:
+    """A missing acceptance test counts as red only if its file failed to compile: the report has no test cases
+    from its module (and records a failure for it), or, without a report, the output names an acceptance file."""
+    module = _module_of(test_id)
+    paths = [p for p in acceptance_paths if not p.startswith(".factory/")]
+    for r in results:
+        if r.kind != "test" or r.exit_code == 0:
+            continue
+        if r.report is not None:
+            has_cases = any(k.startswith(module + "::") for k in r.report)
+            module_error = any(k == module or (module in k and r.report[k] == "fail" and "::" not in k)
+                               for k in r.report)
+            if not has_cases and (module_error or any(p in r.output for p in paths
+                                                      if canonical_test_id(p + "::x").startswith(module + "::"))):
+                return True
+        elif any(p in r.output for p in paths):
+            return True
+    return False
+
+
+@dataclass
+class VerifyResult:
+    ok: bool
+    failures: list[dict[str, Any]]
+    failing_ids: list[str]
+
+    @property
+    def failing_count(self) -> int:
+        return len(self.failing_ids)
+
+
+def evaluate_verify(
+    results: Iterable[CommandResult],
+    mapping: Mapping[str, list[str]],
+    baseline: Baseline,
+    tolerated_commands: Iterable[str] = (),
+) -> VerifyResult:
+    results = list(results)
+    tolerated = set(tolerated_commands)
+    failures: list[dict[str, Any]] = []
+    failing: set[str] = set()
+    for r in results:
+        if r.kind in ("build", "lint") and r.exit_code != 0 and r.name not in tolerated:
+            failures.append({"kind": r.kind, "id": f"command:{r.name}", "output": r.output})
+            failing.add(f"command:{r.name}")
+    tests = collect_tests(results)
+    outputs = {r.name: r.output for r in results if r.kind == "test"}
+    test_output = "\n".join(outputs.values())
+    for tid in acceptance_ids(mapping):
+        status = tests.get(tid, "missing")
+        if status != "pass":
+            failures.append({"kind": "acceptance", "id": tid, "status": status})
+            failing.add(tid)
+    for tid, base_status in baseline.tests.items():
+        status = tests.get(tid, "fail")
+        if STATUS_RANK[status] < STATUS_RANK[base_status]:
+            failures.append({"kind": "regression", "id": tid, "status": status, "baseline": base_status})
+            failing.add(tid)
+    if failures and test_output:
+        failures.append({"kind": "output", "id": "test-output", "output": test_output})
+    ok = not failing
+    return VerifyResult(ok=ok, failures=failures, failing_ids=sorted(failing))

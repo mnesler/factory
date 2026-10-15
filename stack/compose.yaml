@@ -1,0 +1,112 @@
+# The local delivery stack (spec Section 2.2): Gitea, Drone (server + Docker runner), SonarQube, Postgres,
+# a registry and Traefik. The Factory daemon runs on the host (it needs the container runtime for its sandbox)
+# and is published through Traefik as factory.localhost.
+#
+#   factory stack up      # docker compose -f stack/compose.yaml up -d
+#
+# Secrets come from stack/.env (see stack/env.example).
+
+name: factory-stack
+
+services:
+  traefik:
+    image: traefik:v3.1
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.file.filename=/etc/traefik/dynamic.yaml
+      - --entrypoints.web.address=:80
+    ports: ["80:80"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik-dynamic.yaml:/etc/traefik/dynamic.yaml:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: factory
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-factory}
+      POSTGRES_DB: factory
+    volumes: [postgres:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U factory"]
+      interval: 5s
+
+  gitea:
+    image: gitea/gitea:1.22
+    environment:
+      GITEA__server__ROOT_URL: http://gitea.localhost/
+      GITEA__server__DOMAIN: gitea.localhost
+      GITEA__webhook__ALLOWED_HOST_LIST: "*"
+      GITEA__security__INSTALL_LOCK: "true"
+    volumes: [gitea:/data]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.gitea.rule=Host(`gitea.localhost`)
+      - traefik.http.services.gitea.loadbalancer.server.port=3000
+
+  drone:
+    image: drone/drone:2
+    environment:
+      DRONE_GITEA_SERVER: http://gitea.localhost
+      DRONE_GITEA_CLIENT_ID: ${DRONE_GITEA_CLIENT_ID}
+      DRONE_GITEA_CLIENT_SECRET: ${DRONE_GITEA_CLIENT_SECRET}
+      DRONE_RPC_SECRET: ${DRONE_RPC_SECRET}
+      DRONE_SERVER_HOST: drone.localhost
+      DRONE_SERVER_PROTO: http
+      DRONE_USER_CREATE: username:${DRONE_ADMIN:-factory-admin},admin:true
+    volumes: [drone:/data]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.drone.rule=Host(`drone.localhost`)
+      - traefik.http.services.drone.loadbalancer.server.port=80
+
+  drone-runner:
+    image: drone/drone-runner-docker:1
+    environment:
+      DRONE_RPC_PROTO: http
+      DRONE_RPC_HOST: drone
+      DRONE_RPC_SECRET: ${DRONE_RPC_SECRET}
+      DRONE_RUNNER_CAPACITY: 2
+      DRONE_RUNNER_NETWORKS: factory-stack_default
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    depends_on: [drone]
+
+  sonar-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: ${SONAR_DB_PASSWORD:-sonar}
+      POSTGRES_DB: sonar
+    volumes: [sonar-db:/var/lib/postgresql/data]
+
+  sonarqube:
+    image: sonarqube:10-community
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonar-db:5432/sonar
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: ${SONAR_DB_PASSWORD:-sonar}
+    volumes: [sonarqube:/opt/sonarqube/data]
+    depends_on: [sonar-db]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.sonar.rule=Host(`sonar.localhost`)
+      - traefik.http.services.sonar.loadbalancer.server.port=9000
+
+  registry:
+    image: registry:2
+    volumes: [registry:/var/lib/registry]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.registry.rule=Host(`registry.localhost`)
+      - traefik.http.services.registry.loadbalancer.server.port=5000
+
+volumes:
+  postgres: {}
+  gitea: {}
+  drone: {}
+  sonar-db: {}
+  sonarqube: {}
+  registry: {}

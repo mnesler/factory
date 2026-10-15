@@ -1,0 +1,224 @@
+"""The locked gate as DBOS steps: record_lock, CheckRed, Verify, Seal (spec Sections 9.4-9.7, 9.11)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from dbos import DBOS
+
+from factory.domain.gate import (
+    VERIFY_TOML,
+    Baseline,
+    CommandResult,
+    GateError,
+    Lock,
+    VerifyConfig,
+    absent_overlay_paths,
+    acceptance_path,
+    classify_check_red,
+    compute_lock,
+    evaluate_verify,
+    make_baseline,
+    parse_acceptance,
+    parse_junit,
+    parse_verify_toml,
+)
+from factory.domain.truncation import truncate_output
+from factory.engine.runtime import blocking, c
+from factory.engine.steps import jsonable, sandbox_for, sandbox_spec, step_key
+
+
+def lock_dict(lock: Lock) -> dict[str, Any]:
+    d = lock.model_dump()
+    d["paths"] = lock.paths
+    return d
+
+
+def lock_from(d: dict[str, Any] | None) -> Lock | None:
+    if not d:
+        return None
+    return Lock.model_validate({k: v for k, v in d.items() if k != "paths"})
+
+
+def _read_text(run_id: str, sha: str, path: str) -> str | None:
+    data = c().workspace.read_at(run_id, sha, path)
+    return data.decode(errors="replace") if data is not None else None
+
+
+async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> list[CommandResult]:
+    """Run every verify.toml command in the sandbox against the current working tree."""
+    cont = c()
+    work = cont.workspace.paths(run["id"]).work
+    sandbox = sandbox_for(run)
+    spec = sandbox_spec(run)
+    results = []
+    for cmd in cfg.commands:
+        if cmd.report:
+            rp = work / cmd.report
+            if rp.is_file():
+                rp.unlink()
+        res = await sandbox.exec(spec, cmd.run, cmd.timeout_ms)
+        report = None
+        if cmd.kind == "test" and cmd.report:
+            rp = work / cmd.report
+            if rp.is_file():
+                try:
+                    report = parse_junit(rp.read_text(errors="replace"))
+                except Exception:
+                    report = None
+        results.append(CommandResult(cmd.name, cmd.kind, res.exit_code, truncate_output("shell", res.output),
+                                     report))
+    return results
+
+
+@DBOS.step()
+async def record_lock(run_id: str, base_sha: str, sha: str, key: str) -> dict[str, Any]:
+    cont = c()
+    ws = cont.workspace
+    base_files = await blocking(ws.files_at, run_id, base_sha)
+    changed = await blocking(ws.changed_paths, run_id, base_sha, sha)
+    text = await blocking(_read_text, run_id, sha, VERIFY_TOML)
+    try:
+        cfg = parse_verify_toml(text)
+    except GateError:
+        cfg = VerifyConfig()
+    lock = compute_lock(key=key, base_sha=base_sha, lock_sha=sha, base_files=base_files, changed_paths=changed,
+                        verify_cfg=cfg)
+    d = lock_dict(lock)
+    await blocking(cont.storage.runs.update, run_id, {"lock_sha": sha}, step_key("run"))
+    await blocking(cont.storage.events.append, run_id, "AuthorAcceptance", "lock", d, step_key("event"))
+    return d
+
+
+@DBOS.step()
+async def check_red(run_id: str, base_sha: str, lock_d: dict[str, Any], criteria: list[str]) -> dict[str, Any]:
+    cont = c()
+    ws = cont.workspace
+    lock = lock_from(lock_d)
+    assert lock is not None
+    run = jsonable(await blocking(cont.storage.runs.get, run_id))
+    excl = cont.config.sandbox.clean_exclude
+    verify_text = await blocking(_read_text, run_id, lock.lock_sha, VERIFY_TOML)
+    mapping_text = await blocking(_read_text, run_id, lock.lock_sha, acceptance_path(lock.key))
+    try:
+        cfg = parse_verify_toml(verify_text)
+        mapping = parse_acceptance(mapping_text)
+    except GateError as exc:
+        out = {"result": "invalid", "invalid": [str(exc)], "passing": [], "baseline": Baseline().model_dump()}
+        await blocking(cont.storage.events.append, run_id, "CheckRed", "check_red", out, step_key())
+        return out
+    acc_ids = sorted({t for ts in mapping.values() for t in ts})
+
+    # 1. Baseline at the base SHA, with verify.toml taken from lock_sha.
+    await blocking(ws.restore, run_id, base_sha, excl)
+    work = ws.paths(run_id).work
+    (work / ".factory").mkdir(exist_ok=True)
+    (work / VERIFY_TOML).write_text(verify_text or "")
+    base_results = await run_commands(run, cfg, "baseline")
+    baseline = make_baseline(base_results, acc_ids)
+
+    # 3. The acceptance tests at lock_sha, which has no implementation.
+    await blocking(ws.restore, run_id, lock.lock_sha, excl)
+    results = await run_commands(run, cfg, "checkred")
+    await blocking(ws.restore, run_id, lock.lock_sha, excl)
+    classified = classify_check_red(mapping, criteria, results, lock.acceptance)
+    out = {
+        "result": classified.result, "passing": classified.passing, "invalid": classified.invalid,
+        "baseline": baseline.model_dump(), "baseline_failing": baseline.failing_commands(),
+        "commands": [{"name": r.name, "exit_code": r.exit_code, "output": r.output[-3000:]} for r in results],
+        "baseline_commands": [{"name": r.name, "exit_code": r.exit_code, "output": r.output[-3000:]}
+                              for r in base_results if r.exit_code != 0],
+    }
+    await blocking(cont.storage.events.append, run_id, "CheckRed", "check_red", out, step_key())
+    return out
+
+
+@DBOS.step()
+async def verify(run_id: str, node_id: str, sha: str, lock_d: dict[str, Any] | None, baseline_d: dict[str, Any] | None,
+                 tolerated: list[str]) -> dict[str, Any]:
+    cont = c()
+    ws = cont.workspace
+    excl = cont.config.sandbox.clean_exclude
+    run = jsonable(await blocking(cont.storage.runs.get, run_id))
+    lock = lock_from(lock_d)
+    await blocking(ws.restore, run_id, sha, excl)
+    tamper: list[str] = []
+    mapping: dict[str, list[str]] = {}
+    if lock is not None:
+        files_now = await blocking(ws.files_at, run_id, sha)
+        files_lock = await blocking(ws.files_at, run_id, lock.lock_sha)
+        absent = absent_overlay_paths(lock, files_now, files_lock)
+        await blocking(ws.overlay, run_id, lock.lock_sha, lock.paths, absent)
+        at_sha = await blocking(ws.blobs_at, run_id, sha, lock.paths + absent)
+        at_lock = await blocking(ws.blobs_at, run_id, lock.lock_sha, lock.paths + absent)
+        tamper = sorted(p for p in set(lock.paths) | set(absent) if at_sha.get(p) != at_lock.get(p))
+        verify_text = await blocking(_read_text, run_id, lock.lock_sha, VERIFY_TOML)
+        try:
+            mapping = parse_acceptance(await blocking(_read_text, run_id, lock.lock_sha, acceptance_path(lock.key)))
+        except GateError:
+            mapping = {}
+    else:
+        verify_text = await blocking(_read_text, run_id, sha, VERIFY_TOML)
+    try:
+        cfg = parse_verify_toml(verify_text)
+    except GateError as exc:
+        await blocking(ws.restore, run_id, sha, excl)
+        out = {"ok": False, "failures": [{"kind": "config", "id": "verify.toml", "output": str(exc)}],
+               "failing_ids": ["config:verify.toml"], "tamper": tamper, "sha": sha}
+        await blocking(cont.storage.events.append, run_id, node_id, "verify", out, step_key())
+        return out
+    results = await run_commands(run, cfg, "verify")
+    await blocking(ws.restore, run_id, sha, excl)  # the overlay is not committed
+    baseline = Baseline.model_validate(baseline_d or {})
+    if lock is None:
+        # Hand-authored graph without a lock: every test is held to "pass".
+        from factory.domain.gate import collect_tests
+
+        mapping = {"all": sorted(collect_tests(results))} if collect_tests(results) else {}
+    res = evaluate_verify(results, mapping, baseline, tolerated)
+    out = {"ok": res.ok, "failures": res.failures, "failing_ids": res.failing_ids, "tamper": tamper, "sha": sha,
+           "commands": [{"name": r.name, "kind": r.kind, "exit_code": r.exit_code} for r in results]}
+    await blocking(cont.storage.events.append, run_id, node_id, "verify", out, step_key())
+    return out
+
+
+@DBOS.step()
+async def seal(run_id: str, verify_sha: str, lock_d: dict[str, Any] | None) -> dict[str, Any]:
+    cont = c()
+    ws = cont.workspace
+    excl = cont.config.sandbox.clean_exclude
+    lock = lock_from(lock_d)
+    await blocking(ws.restore, run_id, verify_sha, excl)
+    sealed = verify_sha
+    if lock is not None:
+        files_now = await blocking(ws.files_at, run_id, verify_sha)
+        files_lock = await blocking(ws.files_at, run_id, lock.lock_sha)
+        absent = absent_overlay_paths(lock, files_now, files_lock)
+        await blocking(ws.overlay, run_id, lock.lock_sha, lock.paths, absent)
+        sealed = await blocking(ws.commit_worktree, run_id, verify_sha, "Seal: restore locked files")
+        await blocking(ws.restore, run_id, sealed, excl)
+    out = {"sha": sealed, "changed": sealed != verify_sha}
+    await blocking(cont.storage.events.append, run_id, "Seal", "seal", out, step_key())
+    return out
+
+
+@DBOS.step()
+async def rebaseline(run_id: str, base_sha: str, lock_d: dict[str, Any]) -> dict[str, Any]:
+    """CheckRed step 1 only, at a new base (lock rebase, Section 9.11)."""
+    cont = c()
+    ws = cont.workspace
+    lock = lock_from(lock_d)
+    assert lock is not None
+    run = jsonable(await blocking(cont.storage.runs.get, run_id))
+    excl = cont.config.sandbox.clean_exclude
+    verify_text = await blocking(_read_text, run_id, lock.lock_sha, VERIFY_TOML)
+    cfg = parse_verify_toml(verify_text)
+    mapping = parse_acceptance(await blocking(_read_text, run_id, lock.lock_sha, acceptance_path(lock.key)))
+    acc_ids = sorted({t for ts in mapping.values() for t in ts})
+    await blocking(ws.restore, run_id, base_sha, excl)
+    work = ws.paths(run_id).work
+    (work / ".factory").mkdir(exist_ok=True)
+    (work / VERIFY_TOML).write_text(verify_text or "")
+    results = await run_commands(run, cfg, "baseline")
+    await blocking(ws.restore, run_id, lock.lock_sha, excl)
+    return make_baseline(results, acc_ids).model_dump()

@@ -1,0 +1,72 @@
+{
+ "factory-wf-1": {
+  "<run>": [
+   "load_run",
+   "init_workspace",
+   "code_phase_workflow",
+   "DBOS.getResult",
+   "seal",
+   "finalize_run"
+  ],
+  "<run>/AuthorAcceptance/1": [
+   "build_session",
+   "codergen__model.request",
+   "tool_write_file",
+   "tool_write_file",
+   "tool_write_file",
+   "tier0_check",
+   "drain_handoffs",
+   "codergen__model.request"
+  ],
+  "<run>/Implement/1": [
+   "build_session",
+   "codergen__model.request",
+   "tool_write_file",
+   "tier0_check",
+   "drain_handoffs",
+   "codergen__model.request"
+  ],
+  "<run>/Plan/1": [
+   "build_session",
+   "plan__model.request"
+  ],
+  "<run>/code/1": [
+   "set_run",
+   "node_started",
+   "record_outcome",
+   "drain_handoffs",
+   "set_run",
+   "node_started",
+   "codergen_workflow",
+   "DBOS.getResult",
+   "record_outcome",
+   "drain_handoffs",
+   "set_run",
+   "node_started",
+   "codergen_workflow",
+   "DBOS.getResult",
+   "record_lock",
+   "record_outcome",
+   "drain_handoffs",
+   "set_run",
+   "node_started",
+   "check_red",
+   "record_outcome",
+   "drain_handoffs",
+   "set_run",
+   "node_started",
+   "set_run",
+   "codergen_workflow",
+   "DBOS.getResult",
+   "record_outcome",
+   "drain_handoffs",
+   "set_run",
+   "node_started",
+   "verify",
+   "record_outcome",
+   "drain_handoffs",
+   "pending_judges",
+   "drain_handoffs"
+  ]
+ }
+}

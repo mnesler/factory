@@ -1,0 +1,341 @@
+"""Service operations behind the daemon's HTTP API. The CLI and web UI call these through REST."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from dbos import DBOS, SetWorkflowID
+
+from factory.domain.watchdog import allowed_actions
+from factory.engine import inbox, runtime
+from factory.engine.router import run_workflow
+from factory.engine.runtime import blocking, c
+
+
+class ServiceError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_run_id() -> str:
+    return f"r-{_now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
+
+
+def repo_scope(repo: Path | None, run_id: str) -> str:
+    if repo is None:
+        return f"project:{run_id}"
+    proc = _git(["rev-list", "--max-parents=0", "HEAD"], repo)
+    roots = sorted(proc.stdout.split()) if proc.returncode == 0 else []
+    if not roots:
+        return f"project:{run_id}"
+    return "project:" + hashlib.sha256(roots[0].encode()).hexdigest()[:16]
+
+
+def round_cap_for(labels: list[str]) -> int:
+    rounds = c().config.rounds
+    if "complexity:simple" in labels:
+        return rounds.simple
+    if "complexity:complex" in labels:
+        return rounds.complex
+    return rounds.default
+
+
+# ---------------------------------------------------------------- runs
+
+
+def create_repo(name: str) -> Path:
+    base = Path(c().config.repos.new_repo_dir).expanduser()
+    path = Path(name).expanduser() if ("/" in name or name.startswith("~")) else base / name
+    if path.exists() and any(path.iterdir()):
+        raise ServiceError(f"{path} already exists and is not empty")
+    path.mkdir(parents=True, exist_ok=True)
+    _git(["init", "-q", "-b", "main"], path)
+    proc = _git(["-c", "user.name=Factory", "-c", "user.email=factory@localhost", "commit", "-q",
+                 "--allow-empty", "-m", "Initial commit"], path)
+    if proc.returncode != 0:
+        raise ServiceError(f"could not create {path}: {proc.stderr}")
+    return path
+
+
+def list_repos() -> list[dict[str, Any]]:
+    cfg = c().config.repos
+    found: list[dict[str, Any]] = []
+    for root in cfg.roots:
+        base = Path(root).expanduser()
+        if not base.is_dir():
+            continue
+        stack = [(base, 0)]
+        while stack:
+            d, depth = stack.pop()
+            if (d / ".git").exists():
+                found.append({"path": str(d), "name": d.name})
+                continue
+            if depth >= cfg.depth:
+                continue
+            try:
+                for child in sorted(d.iterdir()):
+                    if child.is_dir() and not child.name.startswith("."):
+                        stack.append((child, depth + 1))
+            except OSError:
+                continue
+    return sorted(found, key=lambda r: r["path"])
+
+
+async def start_run(req: dict[str, Any]) -> dict[str, Any]:
+    cont = c()
+    if req.get("issue"):
+        from factory.engine.forge_service import queue_issue
+
+        return await queue_issue(req["issue"], source="cli")
+    goal = (req.get("goal") or "").strip()
+    if not goal:
+        raise ServiceError("a goal is required")
+    run_id = req.get("run_id") or new_run_id()
+    if not re.fullmatch(r"[A-Za-z0-9._+@-]{1,200}", run_id):
+        raise ServiceError("run IDs may contain letters, digits and . _ + @ - only")
+    existing = await blocking(cont.storage.runs.get, run_id)
+    if existing:
+        await _ensure_started(run_id, existing["workflow_id"])
+        return {"run_id": run_id, "created": False}
+    graph = req.get("graph") or "default"
+    from factory.domain.graph import graph_names
+
+    if graph not in graph_names():
+        raise ServiceError(f"unknown graph {graph!r}; known: {', '.join(graph_names())}")
+    sandbox = req.get("sandbox") or cont.config.sandbox.backend
+    if sandbox not in cont.sandboxes:
+        raise ServiceError(f"unknown sandbox {sandbox!r}")
+    greenfield = bool(req.get("greenfield"))
+    repo: Path | None = None
+    notice = ""
+    if req.get("new_repo"):
+        repo = await blocking(create_repo, req["new_repo"])
+        greenfield = True
+    elif not greenfield:
+        repo = Path(req.get("repo") or ".").expanduser().resolve()
+        if _git(["rev-parse", "--is-inside-work-tree"], repo).returncode != 0:
+            raise ServiceError(f"{repo} is not a git repository (use --greenfield or --new-repo)")
+        top = _git(["rev-parse", "--show-toplevel"], repo).stdout.strip()
+        repo = Path(top)
+        if _git(["status", "--porcelain"], repo).stdout.strip():
+            notice = "The repo has uncommitted changes; the run uses committed state (HEAD) only."
+    start_branch = ""
+    if repo is not None:
+        start_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
+    models = dict(req.get("models") or {})
+    options = {
+        "approve_plan": bool(req.get("approve_plan")), "sandbox": sandbox,
+        "greenfield": greenfield and not req.get("new_repo"),
+        "branch": f"factory/{run_id}", "start_branch": start_branch, "acceptance_key": run_id,
+        "scope": repo_scope(repo if not (greenfield and not req.get("new_repo")) else None, run_id),
+    }
+    row = {
+        "id": run_id, "mode": "standalone", "goal": goal, "graph_name": graph, "status": "queued", "models": models,
+        "repo_path": str(repo) if repo else None, "round": 0, "round_cap": cont.config.rounds.default,
+        "created_at": _now(), "workflow_id": run_id, "options": options, "tokens": {},
+        "app_version": runtime.APP_VERSION,
+    }
+    await blocking(cont.storage.runs.create, row, f"run:{run_id}")
+    await _ensure_started(run_id, run_id)
+    return {"run_id": run_id, "created": True, "notice": notice,
+            "warning": "sandbox=none: tools run directly on this machine" if sandbox == "none" else ""}
+
+
+async def _ensure_started(run_id: str, workflow_id: str) -> None:
+    with SetWorkflowID(workflow_id):
+        await DBOS.start_workflow_async(run_workflow, run_id)
+
+
+async def get_run(run_id: str) -> dict[str, Any]:
+    cont = c()
+    run = await blocking(cont.storage.runs.get, run_id)
+    if run is None:
+        raise ServiceError(f"no run {run_id!r}", 404)
+    events = await blocking(cont.storage.events.list, run_id, 0, 100000,
+                            ["node_started", "node_outcome"])
+    nodes: dict[str, dict[str, Any]] = {}
+    for e in events:
+        n = nodes.setdefault(e["node_id"], {"id": e["node_id"], "status": "pending", "visits": 0})
+        if e["kind"] == "node_started":
+            n["status"] = "running"
+            n["visits"] = e["payload"].get("visit", n["visits"] + 1)
+            n["type"] = e["payload"].get("type")
+        else:
+            n["status"] = e["payload"]["outcome"]["status"].lower()
+            n["notes"] = e["payload"]["outcome"].get("notes", "")
+    from factory.domain.graph import get_graph
+
+    try:
+        approve = bool((run.get("options") or {}).get("approve_plan"))
+        graph = get_graph(run["graph_name"], approve_plan=approve).to_dict()
+    except Exception:
+        graph = None
+    forge = await blocking(cont.storage.forge_runs.get, run_id)
+    return {"run": run, "nodes": list(nodes.values()), "graph": graph, "forge": forge}
+
+
+async def list_runs(limit: int = 200) -> list[dict[str, Any]]:
+    return await blocking(c().storage.runs.list, limit)
+
+
+async def steer(run_id: str, message: str, node: str | None = None, request_id: str | None = None) -> dict[str, Any]:
+    cont = c()
+    run = await blocking(cont.storage.runs.get, run_id)
+    if run is None:
+        raise ServiceError(f"no run {run_id!r}", 404)
+    if run["status"] in ("succeeded", "failed", "stopped"):
+        raise ServiceError(f"run {run_id} has finished ({run['status']})", 409)
+    res = await blocking(cont.storage.handoffs.insert, {
+        "run_id": run_id, "from_node": "human", "to_node": node or run.get("current_node"), "kind": "steer",
+        "payload": {"action": "steer", "message": message},
+    }, f"steer:{request_id or secrets.token_hex(8)}")
+    return {"handoff_id": res.id}
+
+
+async def resume(run_id: str, action: str, message: str = "", pause_id: str | None = None, user: str = "",
+                 request_id: str | None = None) -> dict[str, Any]:
+    cont = c()
+    run = await blocking(cont.storage.runs.get, run_id)
+    if run is None:
+        raise ServiceError(f"no run {run_id!r}", 404)
+    pause = run.get("pause") or {}
+    if pause.get("kind") != "human":
+        raise ServiceError(f"run {run_id} is not paused on a human", 409)
+    if pause_id and pause_id != pause["pause_id"]:
+        raise ServiceError(f"pause {pause_id} is not the run's current open pause ({pause['pause_id']})", 409)
+    actions = pause.get("actions") or allowed_actions(pause.get("signal", ""))
+    if action not in actions:
+        raise ServiceError(f"action {action!r} is not allowed for {pause.get('signal')}; allowed: {', '.join(actions)}")
+    if action in ("steer",) and not message:
+        raise ServiceError("steer needs a message")
+    msg = inbox.message("human_answer", action, pause_id=pause["pause_id"],
+                        payload={"message": message, "user": user, "request_id": request_id})
+    await inbox.send(pause["workflow_id"], msg)
+    return {"sent": True, "pause_id": pause["pause_id"], "action": action}
+
+
+async def stop(run_id: str, reason: str = "stopped by user", request_id: str | None = None) -> dict[str, Any]:
+    cont = c()
+    run = await blocking(cont.storage.runs.get, run_id)
+    if run is None:
+        raise ServiceError(f"no run {run_id!r}", 404)
+    if run["status"] in ("succeeded", "failed", "stopped"):
+        return {"stopped": False, "status": run["status"]}
+    rid = request_id or secrets.token_hex(8)
+    await blocking(cont.storage.handoffs.insert, {
+        "run_id": run_id, "from_node": "human", "to_node": run.get("current_node"), "kind": "control",
+        "payload": {"action": "abort_run", "message": reason},
+    }, f"stop:{rid}")
+    pause = run.get("pause") or {}
+    if pause.get("workflow_id"):
+        await inbox.send(pause["workflow_id"], inbox.message("control", "abort_run",
+                                                              payload={"message": reason, "request_id": rid}))
+    return {"stopped": True}
+
+
+# ---------------------------------------------------------------- apply (standalone delivery)
+
+
+async def apply(run_id: str, merge: bool = False, patch: str | None = None,
+                new_repo: str | None = None) -> dict[str, Any]:
+    cont = c()
+    run = await blocking(cont.storage.runs.get, run_id)
+    if run is None:
+        raise ServiceError(f"no run {run_id!r}", 404)
+    if run["mode"] != "standalone":
+        raise ServiceError("factory apply is for standalone runs; forge runs deliver through their PR")
+    head, base = run.get("head_sha"), run.get("base_sha")
+    if not head or not base:
+        raise ServiceError("the run has no result yet")
+    if run["status"] != "succeeded":
+        raise ServiceError(f"the run has not succeeded (status {run['status']})", 409)
+    ws = cont.workspace
+    if patch:
+        text = await blocking(ws.export_patch, run_id, base, head)
+        Path(patch).expanduser().write_text(text)
+        return {"patch": str(Path(patch).expanduser()), "bytes": len(text)}
+    branch = f"factory/{run_id}"
+    if new_repo:
+        target = await blocking(create_repo, new_repo)
+        await blocking(ws.export_to_repo, run_id, head, target, branch)
+        _git(["checkout", "-q", "-B", "main", branch], target)
+        return {"repo": str(target), "branch": "main", "sha": head}
+    if merge:
+        repo = Path(run["repo_path"] or "")
+        if not run.get("repo_path") or not (repo / ".git").exists():
+            raise ServiceError("the run has no local repository to merge into; use --patch or --new-repo")
+        if _git(["status", "--porcelain"], repo).stdout.strip():
+            raise ServiceError(f"{repo} has uncommitted changes; commit or stash them first", 409)
+        await blocking(ws.export_to_repo, run_id, head, repo, branch)
+        start = (run.get("options") or {}).get("start_branch") or "HEAD"
+        if start != "HEAD" and _git(["rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip() != start:
+            co = _git(["checkout", "-q", start], repo)
+            if co.returncode != 0:
+                raise ServiceError(f"could not check out {start}: {co.stderr}")
+        mr = _git(["-c", "user.name=Factory", "-c", "user.email=factory@localhost", "merge", "--no-edit", branch], repo)
+        if mr.returncode != 0:
+            _git(["merge", "--abort"], repo)
+            raise ServiceError(f"merge failed: {mr.stdout}{mr.stderr}", 409)
+        return {"repo": str(repo), "branch": start, "merged": branch, "sha": head}
+    raise ServiceError("choose one of --merge, --patch FILE or --new-repo NAME")
+
+
+# ---------------------------------------------------------------- upgrades (Section 5.6)
+
+
+async def pending_upgrades() -> list[dict[str, Any]]:
+    wfs = await DBOS.list_workflows_async(status=["PENDING", "ENQUEUED"], name="run_workflow", load_input=True,
+                                          load_output=False)
+    out = []
+    for w in wfs:
+        if w.app_version and w.app_version != runtime.APP_VERSION:
+            run_id = (w.input or {}).get("args", [None])[0] if isinstance(w.input, dict) else None
+            out.append({"workflow_id": w.workflow_id, "app_version": w.app_version, "run_id": run_id or w.workflow_id})
+    return out
+
+
+async def upgrade_runs(dry_run: bool = False) -> list[dict[str, Any]]:
+    cont = c()
+    results = []
+    for p in await pending_upgrades():
+        run_id = p["run_id"]
+        run = await blocking(cont.storage.runs.get, run_id)
+        if run is None:
+            continue
+        starts = await blocking(cont.storage.events.list, run_id, 0, 100000, ["node_started"])
+        last = starts[-1] if starts else None
+        item = {**p, "node": last["node_id"] if last else None}
+        if dry_run:
+            results.append(item)
+            continue
+        new_id = f"{run_id}@{runtime.APP_VERSION}"
+        options = dict(run.get("options") or {})
+        if last:
+            options["resume"] = {"checkpoint": last["payload"]["checkpoint"], "node_id": last["node_id"]}
+        await blocking(cont.storage.runs.update, run_id, {"workflow_id": new_id, "options": options,
+                                                          "app_version": runtime.APP_VERSION, "status": "running",
+                                                          "pause": None}, f"upgrade:{new_id}")
+        for w in await DBOS.list_workflows_async(workflow_id_prefix=p["workflow_id"],
+                                                 status=["PENDING", "ENQUEUED"], load_input=False, load_output=False):
+            await DBOS.cancel_workflow_async(w.workflow_id)
+        with SetWorkflowID(new_id):
+            await DBOS.fork_workflow_async(p["workflow_id"], 1, application_version=runtime.APP_VERSION)
+        results.append({**item, "new_workflow_id": new_id})
+    return results
