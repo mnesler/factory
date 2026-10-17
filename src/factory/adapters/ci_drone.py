@@ -12,8 +12,9 @@ from factory.ports.ci import Build, RepoSettings
 class DroneCI:
     name = "drone"
 
-    def __init__(self, url: str, token: str | None = None):
+    def __init__(self, url: str, token: str | None = None, sonar: Any = None):
         self.url = url.rstrip("/")
+        self.sonar = sonar  # adapters.sonar.SonarQube: explains a failed quality gate
         token = token or os.environ.get("FACTORY_DRONE_TOKEN", "")
         self.http = http.client(base_url=f"{self.url}/api", timeout=30,
                                 headers={"Authorization": f"Bearer {token}"} if token else {})
@@ -63,7 +64,11 @@ class DroneCI:
             for step in stage.get("steps") or []:
                 if step.get("status") == "failure":
                     lines = self._get(f"/repos/{repo}/builds/{number}/logs/{stage['number']}/{step['number']}") or []
-                    out.append((step["name"], "".join(line.get("out", "") for line in lines)))
+                    log = "".join(line.get("out", "") for line in lines)
+                    if self.sonar and "QUALITY GATE STATUS: FAILED" in log:
+                        report = self.sonar.gate_report(repo.replace("/", "_"), b.get("after", ""))
+                        log = f"{report}\n\n{log}" if report else log  # first: long logs keep their head
+                    out.append((step["name"], log))
         return out
 
     def restart(self, repo: str, number: int) -> int:

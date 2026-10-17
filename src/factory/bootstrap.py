@@ -102,8 +102,9 @@ def _fake_forge(cfg: Config) -> Any:
 @adapter("ci", "drone")
 def _drone(cfg: Config) -> Any:
     from factory.adapters.ci_drone import DroneCI
+    from factory.adapters.sonar import SonarQube
 
-    return DroneCI(cfg.ci.url)
+    return DroneCI(cfg.ci.url, sonar=SonarQube(cfg.ci.sonar_url) if cfg.ci.sonar_url else None)
 
 
 @adapter("ci", "fake")
