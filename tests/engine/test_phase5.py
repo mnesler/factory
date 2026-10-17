@@ -377,3 +377,34 @@ async def test_conflicting_base_change_returns_to_implement(tmp_home):
                  if ev["node_id"] == "Merge")
         assert merge["merge.result"] == "conflict" and merge["merge.conflicts"] == ["calc.py"]
         assert seen == [True]
+
+
+async def test_ci_failure_after_the_base_moved_merges_the_base_first(tmp_home):
+    # Drone tests the PR merged into its base. When the base moves and conflicts, CI fails before any code runs,
+    # and Implement cannot fix that without the base: AwaitCI routes to Merge, which merges it and hands the
+    # conflict to Implement.
+    seen = []
+
+    def impl(step, m, i, script):
+        if script.visit("Implement") >= 2 and step == 0:
+            seen.append("calc.py" in user_text(m) and "conflict" in user_text(m).lower())
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with forge_engine(tmp_home, forge_script(Implement=impl)) as e:
+        e.ci.set_default("running")
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        first = (await waiting_ci(e, rid))["sha"]
+        e.forge.commit_to_branch(REPO, "main", {"calc.py": "def add(a, b):\n    return b + a  # upstream\n"})
+        e.ci.script(first, ["failure"], ["clone"], {"clone": "CONFLICT (content): Merge conflict in calc.py"})
+        e.ci.set_default("success")  # builds after the base is merged in pass
+        assert (await e.wait(rid, timeout=180))["status"] == "succeeded", e.describe(rid)
+        outcomes = [(ev["node_id"], ev["payload"]["outcome"]["context_updates"]) for ev in e.events(rid, "node_outcome")
+                    if ev["node_id"] in ("AwaitCI", "Merge")]
+        assert outcomes[0] == ("AwaitCI", {**outcomes[0][1], "ci.result": "stale_base"})
+        assert outcomes[1][0] == "Merge" and outcomes[1][1]["merge.result"] == "conflict"
+        assert seen == [True]
+        assert e.forge.get_pr(REPO, e.c.storage.forge_runs.get(rid)["pr_number"]).merged

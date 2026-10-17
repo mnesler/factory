@@ -67,6 +67,7 @@ def issue_graph(approve_plan: bool = False, review: bool = True) -> Graph:
     g.edge("PublishPR", "AwaitCI")
     g.edge("AwaitCI", "Merge", "context.ci.result=success")
     g.edge("AwaitCI", "Implement", "context.ci.result=failure")
+    g.edge("AwaitCI", "Merge", "context.ci.result=stale_base")
     g.edge("Merge", "Exit", "context.merge.result=merged")
     g.edge("Merge", "Verify", "context.merge.result=updated")
     g.edge("Merge", "Implement", "context.merge.result=conflict")

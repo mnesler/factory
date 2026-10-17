@@ -214,6 +214,12 @@ async def execute_await_ci(run_id: str, node: Node, state: dict[str, Any], count
         if result == "failure":
             failures = await fetch_ci_failures(run_id, repo, int(build_no))
             await record_ci(run_id, sha, build_no, "failure", failures)
+            if await base_moved(run_id, state["base_sha"]):
+                # CI tests the PR merged into its base. The base has moved since this branch took it, so the
+                # failure may be a conflict with, or come from, the newer base, which Implement cannot see.
+                # Merge brings the base in first (conflicts go to Implement, a clean merge back to Verify).
+                return Outcome(status=StageStatus.SUCCESS, notes="CI failed and the base has moved: merging it",
+                               context_updates={"ci.result": "stale_base", "ci.sha": sha, "ci.failures": failures})
             state["ci_sigs"].append(ci_fingerprint(failures))
             trip = detect_ci_repeat(state["ci_sigs"])
             state["_router_trips"] = [(trip, {"failures": failures})] if trip else []
@@ -234,6 +240,16 @@ async def execute_await_ci(run_id: str, node: Node, state: dict[str, Any], count
             deadline = await clock() + parse_duration(cont.config.ci.timeout)
         if build_no is not None:
             build = await restart_ci(run_id, repo, int(build_no))
+
+
+@DBOS.step()
+async def base_moved(run_id: str, base_sha: str) -> bool:
+    def go() -> bool:
+        cont = c()
+        forge, _run, fr = _forge(run_id)
+        return cont.workspace.fetch_base(run_id, forge.clone_url(fr["repo"]), fr["repo"], fr["base_branch"]) != base_sha
+
+    return await blocking(go)
 
 
 # ---------------------------------------------------------------- Merge
@@ -324,7 +340,8 @@ async def execute_merge(run_id: str, graph: Graph, node: Node, state: dict[str, 
     info = await pr_head(run_id)
     if info.get("merged"):
         return Outcome.success("already merged", **{"merge.result": "merged"})
-    if info.get("mergeable"):
+    # Arriving with stale_base, CI was red: bring the base in instead of merging.
+    if info.get("mergeable") and state["ctx"].get("ci.result") == "success":
         if cont.config.delivery.merge == "auto":
             res = await merge_pr_step(run_id, sha)
             if res["result"] in ("merged", "already_merged"):
