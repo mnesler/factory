@@ -81,6 +81,9 @@ async def test_onboard_refuses_leaky_or_unprotected_repos(tmp_home):
         assert set(res["files"]) >= {".drone.yml", "trivy.yaml", "sonar-project.properties",
                                      ".gitea/ISSUE_TEMPLATE/factory.md", ".factory/verify.toml"}
         assert pr.head == "factory/onboarding"
+        pipeline = e.forge.get_file(REPO, ".drone.yml", ref="factory/onboarding")
+        body, _, sig = pipeline.partition("---\nkind: signature\nhmac: ")
+        assert sig.split("\n")[0] == e.ci.sign(REPO, body)  # signed, so a Protected repo runs it unattended
         assert "factory-state/ci" in str(e.forge._state(write=False).__enter__()["repos"][REPO]["labels"])
 
 

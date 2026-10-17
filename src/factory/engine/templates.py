@@ -75,8 +75,9 @@ report = "build/junit.xml"
 IMAGES = {"python": "python:3.12", "go": "golang:1.23", "node": "node:22"}
 TEST_CMDS = {
     "python": ["pip install -e . 2>/dev/null || pip install -r requirements.txt 2>/dev/null || true",
-               "pip install pytest ruff", "ruff check .", "python -m pytest -q"],
-    "go": ["go build ./...", "go vet ./...", "go test ./..."],
+               "pip install pytest pytest-cov ruff", "ruff check .",
+               "python -m pytest -q --cov=. --cov-report=xml:coverage.xml"],
+    "go": ["go build ./...", "go vet ./...", "go test -coverprofile=coverage.out ./..."],
     "node": ["npm ci", "npm run build --if-present", "npm test"],
 }
 
@@ -89,6 +90,10 @@ def drone_yml(repo: str, lang: str) -> str:
 kind: pipeline
 type: docker
 name: pull_request
+
+# SonarQube Community keeps one history per project; concurrent scans collide.
+concurrency:
+  limit: 1
 
 trigger:
   event: [pull_request]
@@ -115,6 +120,9 @@ steps:
 kind: pipeline
 type: docker
 name: push
+
+concurrency:
+  limit: 1
 
 trigger:
   event: [push]
@@ -167,7 +175,16 @@ exit-code: 1
 """
 
 
-def sonar_properties(repo: str) -> str:
+# Where each language's test step writes coverage. Without a report SonarQube reads new code as 0% covered,
+# and the default quality gate (80% on new code) fails every change.
+COVERAGE = {
+    "python": "sonar.python.coverage.reportPaths=coverage.xml\n",
+    "go": "sonar.go.coverage.reportPaths=coverage.out\n",
+    "node": "sonar.javascript.lcov.reportPaths=coverage/lcov.info\n",
+}
+
+
+def sonar_properties(repo: str, lang: str = "python") -> str:
     key = repo.replace("/", "_")
     return f"""sonar.projectKey={key}
 sonar.projectName={repo}
@@ -176,7 +193,8 @@ sonar.exclusions=**/tests/**,**/*_test.go,**/node_modules/**,build/**
 sonar.qualitygate.wait=true
 # The scanner runs as a non-root user; Drone's checkout (/drone/src) is root-owned.
 sonar.working.directory=/tmp/.scannerwork
-"""
+sonar.coverage.exclusions=**/tests/**,**/*_test.go
+{COVERAGE[lang]}"""
 
 
 UPDATE_DEPLOY_REPO = """#!/bin/sh
@@ -202,6 +220,14 @@ def detect_language(has_pyproject: bool, has_go: bool, has_package_json: bool) -
     return "python"
 
 
+def signed_pipeline(yaml: str, hmac: str) -> str:
+    """Append Drone's signature document the way `drone sign --save` does; Drone verifies the HMAC against the
+    file with this document removed, so the byte layout matters."""
+    if not yaml.endswith("\n"):
+        yaml += "\n"
+    return f"{yaml}---\nkind: signature\nhmac: {hmac}\n\n...\n"
+
+
 def onboarding_files(repo: str, has_verify: bool, has_pyproject: bool, has_go: bool,
                      has_package_json: bool) -> dict[str, str]:
     lang = detect_language(has_pyproject, has_go, has_package_json)
@@ -209,7 +235,7 @@ def onboarding_files(repo: str, has_verify: bool, has_pyproject: bool, has_go: b
         ".gitea/ISSUE_TEMPLATE/factory.md": ISSUE_TEMPLATE,
         ".drone.yml": drone_yml(repo, lang),
         "trivy.yaml": TRIVY,
-        "sonar-project.properties": sonar_properties(repo),
+        "sonar-project.properties": sonar_properties(repo, lang),
         ".factory/update-deploy-repo.sh": UPDATE_DEPLOY_REPO,
     }
     if not has_verify:

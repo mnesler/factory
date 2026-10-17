@@ -121,6 +121,11 @@ class FakeCI:
                     return new
         raise KeyError(f"no build {number}")
 
+    def sign(self, repo: str, pipeline: str) -> str | None:
+        import hashlib
+
+        return hashlib.sha256(f"{repo}\0{pipeline}".encode()).hexdigest()
+
     def repo_settings(self, repo: str) -> RepoSettings:
         with self._state(write=False) as st:
             s = st["settings"].get(repo, {"protected": True, "pull_request_secrets": ["sonar_token"]})
