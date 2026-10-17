@@ -9,6 +9,7 @@ from typing import Any
 from dbos import DBOS, SetWorkflowID
 
 from factory.domain.issue import missing_spec_reason, parse_issue
+from factory.domain.postmortem import overlay_snapshot
 from factory.engine import runtime
 from factory.engine.runtime import blocking, c
 
@@ -78,6 +79,7 @@ def prepare_forge_run(repo: str, number: int, source: str) -> dict[str, Any]:
         "approve_plan": APPROVE_PLAN in issue.labels, "branch": branch, "base_branch": base,
         "sandbox": cont.config.sandbox.backend,
         "source": source, "incident": "incident" in issue.labels,
+        "overlays": overlay_snapshot(storage.overlays.list("active")),
     }
     storage.runs.create({
         "id": run_id, "mode": "forge", "goal": issue.title, "graph_name": "issue", "status": "queued", "models": {},

@@ -21,7 +21,11 @@ memory_app = typer.Typer(help="Inspect and curate memory.", invoke_without_comma
 forge_app = typer.Typer(help="Forge (Gitea) operations.")
 stack_app = typer.Typer(help="Manage the local delivery stack (stack/compose.yaml).")
 incidents_app = typer.Typer(help="Incidents with linked issues and runs.", invoke_without_command=True)
+lessons_app = typer.Typer(help="Review lessons from post-mortems.", invoke_without_command=True)
+overlays_app = typer.Typer(help="Manage prompt overlays.", invoke_without_command=True)
 app.add_typer(memory_app, name="memory")
+app.add_typer(lessons_app, name="lessons")
+app.add_typer(overlays_app, name="overlays")
 app.add_typer(forge_app, name="forge")
 app.add_typer(stack_app, name="stack")
 app.add_typer(incidents_app, name="incidents")
@@ -361,6 +365,105 @@ def memory_retire(memory_id: int) -> None:
 def memory_confirm(memory_id: int) -> None:
     api("POST", f"/api/memory/{memory_id}/confirm")
     typer.echo(f"memory #{memory_id} confirmed")
+
+
+def _print_postmortem(pm: dict[str, Any]) -> None:
+    typer.echo(f"post-mortem #{pm['id']} of {pm['run_id']} ({pm['trigger']}): {pm['status']}")
+    if pm.get("error"):
+        typer.echo(f"error: {pm['error']}")
+    if pm["status"] != "done":
+        return
+    typer.echo(f"quality: {pm['outcome_quality']}   root cause: {pm['root_cause']}   "
+               f"first bad event: #{pm.get('first_bad_event') or '-'}\n")
+    typer.echo(pm.get("narrative") or "")
+    for lid in pm.get("lesson_ids") or []:
+        lesson = api("GET", f"/api/lessons/{lid}")
+        typer.echo(f"\n  lesson #{lid} [{lesson['kind']}, {lesson['status']}] {lesson['text']}")
+    for d in pm.get("dropped") or []:
+        typer.echo(f"\n  dropped [{d['kind']}] {d['text'][:100]}: {d['reason']}")
+
+
+@app.command()
+def postmortem(run_id: str, timeout: float = typer.Option(900, help="Seconds to wait for the result")) -> None:
+    """Run a post-mortem of a finished run now and print it."""
+    res = api("POST", f"/api/runs/{rid(run_id)}/postmortem")
+    deadline = time.monotonic() + timeout
+    while True:
+        pm = api("GET", f"/api/postmortems/{res['postmortem_id']}")
+        if pm["status"] in ("done", "error") or time.monotonic() > deadline:
+            break
+        time.sleep(1)
+    _print_postmortem(pm)
+
+
+@lessons_app.callback()
+def lessons_default(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        lessons_list()
+
+
+@lessons_app.command("list")
+def lessons_list(status_: str | None = typer.Option(None, "--status"),
+                 kind: str | None = typer.Option(None, "--kind")) -> None:
+    params = {k: v for k, v in (("status", status_), ("kind", kind)) if v}
+    for lsn in api("GET", "/api/lessons", params=params or None):
+        target = lsn.get("target") or lsn.get("signature") or ""
+        typer.echo(f"#{lsn['id']:<5} {lsn['status']:<9} {lsn['kind']:<15} x{lsn['occurrences']:<3} "
+                   f"{target[:24]:<24} {lsn['text'][:80]}")
+
+
+@lessons_app.command("show")
+def lessons_show(lesson_id: int) -> None:
+    typer.echo(json.dumps(api("GET", f"/api/lessons/{lesson_id}"), indent=2, default=str))
+
+
+@lessons_app.command("accept")
+def lessons_accept(lesson_id: int, merge: bool = typer.Option(
+        False, "--merge", help="project_note in standalone mode: also merge the notes branch")) -> None:
+    lesson = api("POST", f"/api/lessons/{lesson_id}/accept", json={"merge": merge})
+    typer.echo(f"lesson #{lesson_id} accepted: {json.dumps(lesson.get('result') or {})}")
+
+
+@lessons_app.command("reject")
+def lessons_reject(lesson_id: int) -> None:
+    api("POST", f"/api/lessons/{lesson_id}/reject")
+    typer.echo(f"lesson #{lesson_id} rejected")
+
+
+@lessons_app.command("edit")
+def lessons_edit(lesson_id: int, text: str) -> None:
+    api("POST", f"/api/lessons/{lesson_id}/edit", json={"text": text})
+    typer.echo(f"lesson #{lesson_id} updated")
+
+
+@overlays_app.callback()
+def overlays_default(ctx: typer.Context) -> None:
+    if ctx.invoked_subcommand is None:
+        overlays_list()
+
+
+@overlays_app.command("list")
+def overlays_list() -> None:
+    for o in api("GET", "/api/overlays"):
+        typer.echo(f"#{o['id']:<5} {o['status']:<9} {o['target']:<18} {o['text'][:90]}")
+
+
+@overlays_app.command("add")
+def overlays_add(target: str, text: str) -> None:
+    o = api("POST", "/api/overlays", json={"target": target, "text": text})
+    typer.echo(f"overlay #{o['id']} active for {o['target']}; runs created from now on use it")
+
+
+@overlays_app.command("disable")
+def overlays_disable(overlay_id: int) -> None:
+    api("POST", f"/api/overlays/{overlay_id}/disable")
+    typer.echo(f"overlay #{overlay_id} disabled")
+
+
+@overlays_app.command("enable")
+def overlays_enable(overlay_id: int) -> None:
+    api("POST", f"/api/overlays/{overlay_id}/enable")
+    typer.echo(f"overlay #{overlay_id} enabled")
 
 
 @app.command()

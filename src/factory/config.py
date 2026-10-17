@@ -51,14 +51,19 @@ class ModelsCfg(BaseModel):
     backend: str = "openrouter"
     script: str = ""  # scripted backend: "module:function"
     codergen: str = "anthropic/claude-opus-5.5"
+    # Per-stage codergen models (Plan, AuthorAcceptance, Implement); empty uses `codergen`.
+    plan: str = ""
+    author_acceptance: str = ""
+    implement: str = ""
     tier1: str = "anthropic/claude-haiku-5.5"
     tier2: str = "anthropic/claude-sonnet-5.5"
     review: str = "anthropic/claude-sonnet-5.5"
     triage: str = "anthropic/claude-sonnet-5.5"
+    postmortem: str = "anthropic/claude-sonnet-5.5"
     retry_interval_seconds: float = 2.0
 
     def slug(self, role: str) -> str:
-        return getattr(self, role)
+        return getattr(self, role) or self.codergen
 
 
 class JudgesCfg(BaseModel):
@@ -145,6 +150,35 @@ class IncidentsCfg(BaseModel):
     resolve_after: str = "24h"
 
 
+class PostmortemCfg(BaseModel):
+    enabled: bool = True
+    sweep_interval: str = "60s"
+    lookback: str = "24h"
+    triggers: list[str] = Field(default_factory=lambda: ["failed", "stopped", "costly", "escaped_defect"])
+    costly_verifies: int = 3
+    costly_tokens: int = 2_000_000
+
+
+class TelemetryCfg(BaseModel):
+    """OpenTelemetry export over OTLP/HTTP (Section 4.1). Headers come from OTEL_EXPORTER_OTLP_HEADERS."""
+
+    enabled: bool = False
+    endpoint: str = "http://localhost:4318"
+    service_name: str = "factory"
+    traces: bool = True
+    metrics: bool = True
+    logs: bool = True
+    include_content: bool = True  # prompts, completions and tool arguments on model spans
+    metric_interval: str = "30s"
+
+
+class UiCfg(BaseModel):
+    # Link template for "open in editor": {path} is the absolute path in the run's workspace, {line} the line
+    # (":{line}" is dropped when there is none). Empty picks VS Code: vscode://vscode-remote/wsl+<distro>{path}:{line}
+    # under WSL, vscode://file{path}:{line} elsewhere.
+    editor_url: str = ""
+
+
 class Config(BaseModel):
     home: Path = Field(default_factory=factory_home)
     storage: StorageCfg = Field(default_factory=StorageCfg)
@@ -164,6 +198,9 @@ class Config(BaseModel):
     environments: dict[str, EnvironmentCfg] = Field(default_factory=dict)
     observability: ObservabilityCfg = Field(default_factory=ObservabilityCfg)
     incidents: IncidentsCfg = Field(default_factory=IncidentsCfg)
+    postmortem: PostmortemCfg = Field(default_factory=PostmortemCfg)
+    telemetry: TelemetryCfg = Field(default_factory=TelemetryCfg)
+    ui: UiCfg = Field(default_factory=UiCfg)
 
     @property
     def forge_mode(self) -> bool:

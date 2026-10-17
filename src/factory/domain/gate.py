@@ -17,7 +17,8 @@ from pydantic import BaseModel, Field
 from factory.domain.globs import matches_any
 
 VERIFY_TOML = ".factory/verify.toml"
-PIPELINE_FILES = (".drone.yml", "trivy.yaml", "sonar-project.properties")
+# Locked whether or not they exist at the base: pipeline definitions, and the guidance agents are given.
+PIPELINE_FILES = (".drone.yml", "trivy.yaml", "sonar-project.properties", ".factory/notes.md")
 STATUS_RANK = {"pass": 2, "skip": 1, "fail": 0}
 
 

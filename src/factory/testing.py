@@ -162,6 +162,8 @@ def happy_path(role: str, messages: list[ModelMessage], info: AgentInfo) -> Mode
         return finish(info, action="continue", rationale="scripted", confidence=0.5)
     if role == "review":
         return finish(info, decision="approve", findings=[], rationale="looks good")
+    if role == "postmortem":
+        return finish(info, outcome_quality="clean", root_cause="flaky", narrative="scripted", lessons=[])
     return ModelResponse(parts=[TextPart("unexpected request")])
 
 
@@ -212,3 +214,16 @@ def steer_crash(role: str, messages: list[ModelMessage], info: AgentInfo) -> Mod
         return outcome(info, notes="steered")
     time.sleep(0.3)
     return call("list_dir", path=".") if step % 2 else call("glob", pattern=f"**/*.{step}")
+
+
+def failing_with_lesson(role: str, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Implement fails; the post-mortem proposes one project note citing the first event in its pack."""
+    if role == "postmortem":
+        ids = re.findall(r"^#(\d+) ", user_text(messages), re.MULTILINE)
+        return finish(info, outcome_quality="failed", root_cause="repo_setup", first_bad_event=int(ids[0]),
+                      narrative="Implement gave up: the repository has no calc module.",
+                      lessons=[{"kind": "project_note", "evidence": [int(ids[0])],
+                                "text": "Put arithmetic helpers in calc.py at the repository root."}])
+    if node_of(info) == "Implement":
+        return outcome(info, status="FAIL", failure_reason="cannot do it")
+    return happy_path(role, messages, info)

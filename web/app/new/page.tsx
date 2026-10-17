@@ -2,6 +2,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { ModelPicker } from "@/components/model-picker";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/inputs";
@@ -18,6 +19,7 @@ export default function NewRunPage() {
   const [approvePlan, setApprovePlan] = useState(false);
   const [graph, setGraph] = useState("default");
   const [issue, setIssue] = useState("");
+  const [models, setModels] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const start = async (body: Record<string, unknown>) => {
     setError(null);
@@ -67,9 +69,10 @@ export default function NewRunPage() {
               <input type="checkbox" checked={approvePlan} onChange={(e) => setApprovePlan(e.target.checked)} /> Approve the plan first
             </label>
           </div>
+          <ModelPicker value={models} onChange={setModels} />
           <Button
             disabled={!goal || (!repo && !newRepo)}
-            onClick={() => start({ goal, graph, approve_plan: approvePlan, ...(repo ? { repo } : { new_repo: newRepo }) })}
+            onClick={() => start({ goal, graph, approve_plan: approvePlan, models, ...(repo ? { repo } : { new_repo: newRepo }) })}
           >
             Start run
           </Button>

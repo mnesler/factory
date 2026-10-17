@@ -50,6 +50,7 @@ repeat failure with no model call.
 | `factory apply RUN --merge \| --patch F \| --new-repo N` | Deliver a standalone run |
 | `factory upgrade-runs [--dry-run]` | Migrate runs pending under an older workflow version |
 | `factory memory [list\|show\|retire\|confirm]`, `factory calibrate` | Memory and judge calibration |
+| `factory postmortem RUN_ID`, `factory lessons [list\|show\|accept\|reject\|edit]`, `factory overlays [list\|add\|disable\|enable]` | Post-mortems of failed and costly runs, the lessons they propose, and install-local prompt overlays |
 | `factory onboard OWNER/REPO`, `factory forge sync` | Forge mode |
 | `factory releases`, `factory incidents` | Release records and incidents |
 | `factory stack up\|down\|status` | The local delivery stack |
@@ -75,6 +76,38 @@ repos = ["acme/api"]
 backend = "drone"
 url = "http://drone.localhost"
 ```
+
+### Web UI
+
+A run's page reads as a workflow: Plan → Tests → Build → Review → Deliver, a **Next step** line saying whether
+anything is waiting on you, and a **Changes** tab that shows the work as a short git log (one commit per snapshot),
+the changed files with diffs and contents, and links that open each file in the run's workspace in your editor.
+Standalone runs are applied from the same page (merge, patch download or new repo). Editor links default to VS
+Code (WSL-aware); set another with
+
+```toml
+[ui]
+editor_url = "idea://open?file={path}&line={line}"
+```
+
+### Telemetry
+
+Factory can export its own traces, metrics and logs over OpenTelemetry (OTLP/HTTP) to any backend:
+Langfuse or Arize Phoenix for agent traces, Grafana, SigNoz, Jaeger, or a hosted service. Each run is one
+trace: DBOS workflows and steps, with PydanticAI agent, model and tool spans (prompts, output, token usage)
+nested inside, all tagged `factory.run_id`. Spec Section 4.1 lists the metrics.
+
+```toml
+[telemetry]
+enabled = true
+endpoint = "http://localhost:4318"   # the backend's OTLP/HTTP base URL
+include_content = true               # false keeps prompts and code out of the backend
+```
+
+Put authentication in `OTEL_EXPORTER_OTLP_HEADERS` (for example `Authorization=Basic ...` for Langfuse),
+not in `config.toml`. To try it locally without Docker, run `uvx --from arize-phoenix phoenix serve`, then
+set `endpoint = "http://localhost:6006"`, `metrics = false` and `logs = false` (Phoenix accepts traces only),
+restart the daemon and open http://localhost:6006.
 
 ## Forge mode
 

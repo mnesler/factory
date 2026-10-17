@@ -11,6 +11,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from factory.config import ModelsCfg
+from factory.ports.models import CODERGEN_STAGES, resolve_slug
 
 ScriptFn = Callable[[str, list[ModelMessage], AgentInfo], ModelResponse]
 
@@ -51,7 +52,7 @@ class OpenRouterModelFactory:
         return self._models[key]
 
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
-        return (overrides or {}).get(role) or self.cfg.slug(role)
+        return resolve_slug(role, overrides, {r: self.cfg.slug(r) for r in (role, "codergen")})
 
 
 def load_script(spec: str) -> ScriptFn:
@@ -81,4 +82,7 @@ class ScriptedModelFactory:
         return self.model_for("codergen")
 
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
-        return (overrides or {}).get(role) or f"scripted-{role}"
+        configured = {"codergen": "scripted-codergen"}
+        if role not in CODERGEN_STAGES:
+            configured[role] = f"scripted-{role}"
+        return resolve_slug(role, overrides, configured)

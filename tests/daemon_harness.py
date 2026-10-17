@@ -41,6 +41,7 @@ desktop = false
 
 [judges]
 enabled = false
+{"" if "[postmortem]" in extra else "[postmortem]" + chr(10) + "enabled = false"}
 {extra}
 """)
     return port

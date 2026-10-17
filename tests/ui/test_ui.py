@@ -65,6 +65,19 @@ def test_ui_is_served_by_the_daemon_without_node(daemon, browser):
     assert "node" not in procs.split()
 
 
+def test_guide_covers_every_tab_in_the_nav(daemon, browser):
+    page = browser.new_page()
+    page.goto(daemon.url + "/")
+    nav = page.get_by_role("navigation", name="Main")
+    nav.get_by_role("link", name="Guide").click()
+    page.get_by_role("heading", name="Guide").wait_for()
+    tabs = [t.strip() for t in nav.get_by_role("link").all_text_contents() if t.strip() != "Guide"]
+    assert len(tabs) == 8
+    for tab in tabs:
+        section = page.get_by_test_id(f"help-{'new' if tab == 'New run' else tab.lower()}")
+        assert section.get_by_role("heading", name=tab).is_visible(), tab
+
+
 def test_reopen_and_daemon_restart_resume_without_gaps_or_duplicates(daemon, browser, tmp_path):
     repo = make_python_repo(tmp_path / "repo")
     daemon.stop()
@@ -130,3 +143,71 @@ def test_parallel_fanout_renders_live_in_xyflow(daemon, browser, tmp_path):
             timeout=60000)
     daemon.call("POST", f"/api/runs/{run_id}/stop", json={})
     daemon.wait_status(run_id)
+
+
+def test_postmortem_card_and_accepting_a_lesson(tmp_path, browser):
+    home = tmp_path / "pm-home"
+    d = Daemon(home, write_config(home, script="factory.testing:failing_with_lesson",
+                                  extra='[postmortem]\nenabled = true\nsweep_interval = "1h"\n')).start()
+    try:
+        repo = make_python_repo(tmp_path / "pm-repo")
+        run_id = d.call("POST", "/api/runs", json={"goal": "add", "repo": str(repo), "sandbox": "none",
+                                                   "run_id": "pm-run"})["run_id"]
+        assert d.wait_status(run_id)["status"] == "failed"
+        page = browser.new_page()
+        page.goto(f"{d.url}/runs/?id={run_id}")
+        card = page.get_by_test_id("postmortem")
+        card.wait_for()
+        assert "No post-mortem yet" in card.text_content()
+        d.call("POST", "/api/postmortems/sweep")
+        card.get_by_text("Implement gave up").wait_for()  # arrives over SSE
+        card.get_by_text("Put arithmetic helpers in calc.py").wait_for()
+
+        page.goto(f"{d.url}/lessons/")
+        lesson = page.locator("[data-testid^=lesson-]").first
+        lesson.get_by_text("Put arithmetic helpers in calc.py").wait_for()
+        lesson.get_by_role("button", name="Add to .factory/notes.md").click()
+        page.get_by_role("tab", name="accepted").click()
+        page.get_by_text("branch factory/notes/").wait_for()
+        branches = subprocess.run(["git", "branch", "--list", "factory/notes/*"], cwd=repo, capture_output=True,
+                                  text=True).stdout
+        assert "factory/notes/" in branches
+    finally:
+        d.stop()
+
+
+def test_changes_tab_shows_snapshots_files_and_delivers(daemon, browser, tmp_path):
+    repo = make_python_repo(tmp_path / "repo")
+    run_id = daemon.call("POST", "/api/runs", json={"goal": "add", "repo": str(repo), "sandbox": "none",
+                                                    "run_id": "changes-run"})["run_id"]
+    assert daemon.wait_status(run_id, timeout=90)["status"] == "succeeded"
+    git = daemon.call("GET", f"/api/runs/{run_id}/git")
+    page = browser.new_page()
+    page.goto(f"{daemon.url}/runs/?id={run_id}")
+    for phase in ("plan", "tests", "build"):
+        page.wait_for_selector(f"[data-testid=pipeline] [data-phase={phase}][data-status=passed]")
+    page.get_by_test_id("next-step").get_by_text("Your turn to deliver it").wait_for()
+    changes = page.get_by_test_id("changes")
+    changes.wait_for()
+    assert changes.get_by_test_id("workspace-link").text_content() == git["work_dir"]
+    row = changes.locator("[data-file='calc.py']")
+    href = row.get_by_role("link", name="Open calc.py in editor").get_attribute("href")
+    assert href.endswith(f"{git['work_dir']}/calc.py")
+    row.click()
+    changes.get_by_test_id("diff").get_by_text("def add").first.wait_for()
+    changes.get_by_role("button", name="File", exact=True).click()
+    changes.get_by_test_id("file-content").get_by_text("def add").wait_for()
+    changes.get_by_role("button", name="History").click()
+    commits = changes.get_by_test_id("commits").locator("[data-commit]")
+    assert commits.count() == len(git["commits"]) and commits.first.get_attribute("data-commit") == git["head"]
+    deliver = page.get_by_test_id("deliver")
+    with page.expect_download() as dl:
+        deliver.get_by_role("button", name="Download patch").click()
+    assert dl.value.suggested_filename == f"{run_id}.patch" and "def add" in Path(dl.value.path()).read_text()
+    deliver.get_by_role("status").get_by_text(f"Downloaded {run_id}.patch").wait_for()
+    deliver.get_by_role("button", name="Merge into repo").click()
+    page.get_by_test_id("next-step").get_by_text("Delivered").wait_for()
+    page.get_by_test_id("deliver").get_by_role("status").get_by_text(f"Merged factory/{run_id}").wait_for()
+    assert (repo / "calc.py").exists()
+    page.goto(daemon.url + "/")
+    page.get_by_test_id("runs-table").get_by_text("Delivered").wait_for()

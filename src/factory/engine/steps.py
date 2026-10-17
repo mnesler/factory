@@ -13,6 +13,7 @@ from factory.domain.watchdog import HUMAN_ONLY, JUDGED, allowed_actions
 from factory.engine.runtime import blocking, c
 from factory.ports.notifier import Notification
 from factory.ports.sandbox import SandboxSpec
+from factory.telemetry import PAUSES, RUN_DURATION, RUN_TOKENS, RUNS_FINISHED, TRIPS
 
 log = logging.getLogger("factory.steps")
 
@@ -96,6 +97,7 @@ def is_judged(signal: str) -> bool:
 @DBOS.step()
 async def record_trip(run_id: str, node_id: str | None, signal: str, signature: str, severity: int,
                       window: dict[str, Any], suppressed: bool = False, round_no: int | None = None) -> int:
+    TRIPS.add(1, {"signal": signal, "node": node_id or "", "suppressed": suppressed})
     res = await blocking(c().storage.watchdog.insert, {
         "run_id": run_id, "node_id": node_id, "signal": signal, "signature": signature,
         "severity": severity, "raw_window": jsonable(window), "suppressed": suppressed, "round": round_no,
@@ -111,6 +113,7 @@ async def open_pause(run_id: str, pause: dict[str, Any]) -> None:
     await blocking(cont.storage.runs.update, run_id, {"pause": jsonable(pause), "status": "paused"}, step_key())
     if pause.get("kind") == "human":
         signal = pause.get("signal") or "pause"
+        PAUSES.add(1, {"signal": signal, "node": pause.get("node_id") or ""})
         body = pause.get("summary") or f"{signal} at {pause.get('node_id')}"
         n = Notification(
             kind="escalation", run_id=run_id, title=f"Factory needs you: {signal}",
@@ -213,6 +216,14 @@ async def finalize_run(run_id: str, status: str, reason: str = "", head_sha: str
         fields["head_sha"] = head_sha
     await blocking(cont.storage.runs.update, run_id, fields, step_key("run"))
     await blocking(cont.storage.handoffs.expire_pending, run_id, step_key("expire"))
+    if run:
+        attrs = {"status": status, "mode": run.get("mode") or "", "graph": run.get("graph_name") or ""}
+        RUNS_FINISHED.add(1, attrs)
+        created = run.get("created_at")
+        if isinstance(created, datetime) and created.tzinfo:
+            RUN_DURATION.record((fields["finished_at"] - created).total_seconds(), attrs)
+        tokens = run.get("tokens") or {}
+        RUN_TOKENS.record((tokens.get("input") or 0) + (tokens.get("output") or 0), attrs)
     await blocking(label_inconclusive, run_id)
     try:
         if run:

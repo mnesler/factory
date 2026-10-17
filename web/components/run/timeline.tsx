@@ -1,9 +1,9 @@
 "use client";
 import { useState } from "react";
-import { ChevronDown, ChevronRight, FileDiff, Gavel, Mail, Play, Square, TriangleAlert, Wrench } from "lucide-react";
-import { api, type RunEvent } from "@/lib/api";
+import { ChevronDown, ChevronRight, ExternalLink, FileDiff, Gavel, Mail, Play, Square, TriangleAlert, Wrench } from "lucide-react";
+import { api, type GitView, type RunEvent } from "@/lib/api";
 import { StatusBadge } from "@/lib/status";
-import { shortSha } from "@/lib/utils";
+import { editorHref, shortSha } from "@/lib/utils";
 import { Button } from "../ui/button";
 import { DiffView } from "./diff-view";
 
@@ -21,7 +21,19 @@ function Output({ text, blob }: { text: string; blob?: string | null }) {
   );
 }
 
-function ToolCall({ runId, e }: { runId: string; e: RunEvent }) {
+/** A repo-relative path as a link into the run's workspace in your editor, when the workspace exists. */
+function PathLink({ git, path, line, children }: { git?: GitView; path: string; line?: number | null; children?: React.ReactNode }) {
+  if (!git?.work_dir) return <>{children ?? path}</>;
+  return (
+    <a className="inline-flex items-center gap-0.5 font-mono hover:underline" href={editorHref(git.editor_url, `${git.work_dir}/${path}`, line)}
+      title={`Open ${git.work_dir}/${path} in your editor`} onClick={(ev) => ev.stopPropagation()}>
+      {children ?? path}
+      <ExternalLink className="size-3 text-muted-foreground" aria-hidden />
+    </a>
+  );
+}
+
+function ToolCall({ runId, e, git }: { runId: string; e: RunEvent; git?: GitView }) {
   const [open, setOpen] = useState(false);
   const [diff, setDiff] = useState<string | null>(null);
   const p = e.payload;
@@ -29,14 +41,19 @@ function ToolCall({ runId, e }: { runId: string; e: RunEvent }) {
   const changed = p.sha && p.base_sha && p.sha !== p.base_sha;
   return (
     <div className="rounded-md border p-2" data-testid="tool-call">
-      <button className="flex w-full items-center gap-2 text-left text-sm" onClick={() => setOpen(!open)}>
+      <div
+        role="button" tabIndex={0} aria-expanded={open} className="flex w-full cursor-pointer items-center gap-2 text-left text-sm"
+        onClick={() => setOpen(!open)} onKeyDown={(ev) => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), setOpen(!open))}
+      >
         {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
         <Wrench className="size-4 text-muted-foreground" aria-hidden />
         <span className="font-mono">{p.tool}</span>
-        <span className="truncate text-muted-foreground">{String(what).slice(0, 120)}</span>
+        <span className="truncate text-muted-foreground">
+          {p.args?.path ? <PathLink git={git} path={String(p.args.path)} /> : String(what).slice(0, 120)}
+        </span>
         {p.error && <span className="ml-auto text-xs text-status-failed">error</span>}
         {p.exit_code != null && <span className="ml-auto text-xs text-muted-foreground">exit {p.exit_code}</span>}
-      </button>
+      </div>
       {open && (
         <div className="mt-2 space-y-2">
           <Output text={p.output} blob={p.blob} />
@@ -62,7 +79,7 @@ function Row({ icon, children }: { icon: React.ReactNode; children: React.ReactN
 }
 
 /** One node's history: tool rounds with diffs, watchdog trips, verdicts and handoffs inline. */
-export function Timeline({ runId, events }: { runId: string; events: RunEvent[] }) {
+export function Timeline({ runId, events, git }: { runId: string; events: RunEvent[]; git?: GitView }) {
   if (!events.length) return <p className="text-sm text-muted-foreground">No events for this node yet.</p>;
   return (
     <div className="space-y-2" data-testid="timeline">
@@ -78,7 +95,7 @@ export function Timeline({ runId, events }: { runId: string; events: RunEvent[] 
               </Row>
             );
           case "tool_call":
-            return <ToolCall key={e.id} runId={runId} e={e} />;
+            return <ToolCall key={e.id} runId={runId} e={e} git={git} />;
           case "watchdog_events":
             return (
               <Row key={e.id} icon={<TriangleAlert className="size-4 text-status-paused" />}>
@@ -115,7 +132,8 @@ export function Timeline({ runId, events }: { runId: string; events: RunEvent[] 
                 <ul className="ml-4 list-disc">
                   {(p.findings ?? []).map((f: any, i: number) => (
                     <li key={i}>
-                      [{f.severity}] {f.path ? `${f.path}${f.line ? `:${f.line}` : ""} ` : ""}
+                      [{f.severity}]{" "}
+                      {f.path && <PathLink git={git} path={f.path} line={f.line}>{`${f.path}${f.line ? `:${f.line}` : ""}`}</PathLink>}{" "}
                       {f.message}
                     </li>
                   ))}

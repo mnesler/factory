@@ -1,4 +1,4 @@
-"""Opt-in smoke test with a real model through OpenRouter (spec Section 23.9).
+"""Opt-in smoke test with a real model through OpenRouter (spec Section 23.11).
 
 Runs only with FACTORY_TEST_REAL_MODEL=1 and OPENROUTER_API_KEY. It spends OpenRouter credit.
 Uses a small Python goal with the `none` sandbox unless FACTORY_TEST_SANDBOX=container.

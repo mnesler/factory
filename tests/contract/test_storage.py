@@ -176,3 +176,30 @@ def test_blobs(storage):
     assert storage.blobs.get("../etc/passwd") is None
     storage.blobs.put(b"orphan")
     assert storage.blobs.sweep({digest}) == 1 and storage.blobs.get(digest) == b"hello"
+
+
+def test_postmortems_lessons_and_overlays(storage):
+    storage.runs.create(run_row(), "wf:run")
+    first = storage.postmortems.insert({"run_id": "r1", "trigger": "failed", "status": "pending"}, "pm:r1:end")
+    again = storage.postmortems.insert({"run_id": "r1", "trigger": "failed", "status": "pending"}, "pm:r1:end")
+    assert first.inserted and not again.inserted and again.id == first.id
+    assert storage.postmortems.find("pm:r1:end")["id"] == first.id
+    storage.postmortems.update(first.id, {"status": "done", "lesson_ids": [1, 2], "finished_at": NOW}, "pm:done")
+    assert [p["status"] for p in storage.postmortems.list(status="done")] == ["done"]
+    assert [e["kind"] for e in storage.events.list("r1")].count("postmortems") == 2  # insert and update
+
+    row = {"kind": "project_note", "scope": "project:x", "repo": "/r", "text": "t", "key": "k", "status": "proposed",
+           "occurrences": 1, "run_ids": ["r1"], "evidence": [3]}
+    lesson = storage.lessons.insert(row, "lesson:1")
+    assert storage.lessons.find_by_key("k")["id"] == lesson.id
+    assert storage.lessons.add_occurrence(lesson.id, "r2", [7]) is True
+    assert storage.lessons.add_occurrence(lesson.id, "r2", [7]) is False  # idempotent per run
+    got = storage.lessons.get(lesson.id)
+    assert got["occurrences"] == 2 and got["run_ids"] == ["r1", "r2"] and got["evidence"] == [3, 7]
+    storage.lessons.update(lesson.id, {"status": "rejected"})
+    assert storage.lessons.find_by_key("k")["status"] == "rejected"
+    assert storage.lessons.list(status="proposed") == []
+
+    ov = storage.overlays.insert({"target": "implement", "text": "x", "status": "active"}, "ov:1")
+    storage.overlays.update(ov.id, {"status": "disabled", "disabled_at": NOW})
+    assert storage.overlays.list("active") == [] and storage.overlays.get(ov.id)["status"] == "disabled"

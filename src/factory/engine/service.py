@@ -13,10 +13,12 @@ from typing import Any
 
 from dbos import DBOS, SetWorkflowID
 
+from factory.domain.postmortem import overlay_snapshot
 from factory.domain.watchdog import allowed_actions
 from factory.engine import inbox, runtime
 from factory.engine.router import run_workflow
 from factory.engine.runtime import blocking, c
+from factory.ports.models import CODERGEN_STAGES, STAGES
 
 
 class ServiceError(Exception):
@@ -139,12 +141,15 @@ async def start_run(req: dict[str, Any]) -> dict[str, Any]:
     start_branch = ""
     if repo is not None:
         start_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo).stdout.strip()
-    models = dict(req.get("models") or {})
+    models = {k: v.strip() for k, v in (req.get("models") or {}).items() if v and v.strip()}
+    if unknown := sorted(set(models) - set(STAGES)):
+        raise ServiceError(f"unknown model stage(s) {', '.join(unknown)}; choose from {', '.join(STAGES)}")
     options = {
         "approve_plan": bool(req.get("approve_plan")), "sandbox": sandbox,
         "greenfield": greenfield and not req.get("new_repo"),
         "branch": f"factory/{run_id}", "start_branch": start_branch, "acceptance_key": run_id,
         "scope": repo_scope(repo if not (greenfield and not req.get("new_repo")) else None, run_id),
+        "overlays": overlay_snapshot(await blocking(cont.storage.overlays.list, "active")),
     }
     row = {
         "id": run_id, "mode": "standalone", "goal": goal, "graph_name": graph, "status": "queued", "models": models,
@@ -188,11 +193,29 @@ async def get_run(run_id: str) -> dict[str, Any]:
     except Exception:
         graph = None
     forge = await blocking(cont.storage.forge_runs.get, run_id)
-    return {"run": run, "nodes": list(nodes.values()), "graph": graph, "forge": forge}
+    return {"run": run, "nodes": list(nodes.values()), "graph": graph, "forge": forge,
+            "models": model_stages(run.get("models"))}
+
+
+STAGE_LABELS = {
+    "plan": "Plan", "author_acceptance": "Tests (AuthorAcceptance)", "implement": "Implement",
+    "codergen": "All coding stages", "review": "Review", "tier1": "Judge, tier 1", "tier2": "Judge, tier 2",
+}
+
+
+def model_stages(overrides: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Each stage with its configured default and the model a run with `overrides` uses for it."""
+    models, o = c().models, overrides or {}
+    return [{"id": s, "label": STAGE_LABELS[s], "default": models.model_name(s), "model": models.model_name(s, o),
+             "overridden": bool(o.get(s) or (s in CODERGEN_STAGES and o.get("codergen")))} for s in STAGES]
 
 
 async def list_runs(limit: int = 200) -> list[dict[str, Any]]:
-    return await blocking(c().storage.runs.list, limit)
+    """Runs, newest first; `applied` marks standalone runs whose change was delivered with `apply`."""
+    cont = c()
+    rows = await blocking(cont.storage.runs.list, limit)
+    applied = {e["run_id"] for e in await blocking(cont.storage.events.list, None, 0, 100000, ["applied"])}
+    return [{**r, "applied": r["id"] in applied} for r in rows]
 
 
 async def steer(run_id: str, message: str, node: str | None = None, request_id: str | None = None) -> dict[str, Any]:
@@ -250,6 +273,40 @@ async def stop(run_id: str, reason: str = "stopped by user", request_id: str | N
     return {"stopped": True}
 
 
+# ---------------------------------------------------------------- the run's changes as git history
+
+
+def editor_url_template() -> str:
+    cfg = c().config.ui.editor_url
+    if cfg:
+        return cfg
+    distro = os.environ.get("WSL_DISTRO_NAME")
+    return f"vscode://vscode-remote/wsl+{distro}{{path}}:{{line}}" if distro else "vscode://file{path}:{line}"
+
+
+async def git_view(run_id: str, limit: int = 200) -> dict[str, Any]:
+    """The run's snapshot commits since its base, newest first, and the files changed overall."""
+    cont = c()
+    run = await blocking(cont.storage.runs.get, run_id)
+    if run is None:
+        raise ServiceError(f"no run {run_id!r}", 404)
+    ws = cont.workspace
+    view: dict[str, Any] = {
+        "base": run.get("base_sha"), "head": run.get("head_sha"), "lock": run.get("lock_sha"),
+        "work_dir": None, "repo_path": run.get("repo_path"), "editor_url": editor_url_template(),
+        "commits": [], "files": [], "truncated": False,
+    }
+    if not view["base"] or not ws.exists(run_id):
+        return view
+    view["work_dir"] = str(ws.paths(run_id).work)
+    view["head"] = await blocking(ws.head, run_id) or view["head"] or view["base"]
+    commits = await blocking(ws.log, run_id, view["base"], view["head"], limit + 1)
+    view["truncated"] = len(commits) > limit
+    view["commits"] = commits[:limit]
+    view["files"] = await blocking(ws.diff_stat, run_id, view["base"], view["head"])
+    return view
+
+
 # ---------------------------------------------------------------- apply (standalone delivery)
 
 
@@ -270,13 +327,13 @@ async def apply(run_id: str, merge: bool = False, patch: str | None = None,
     if patch:
         text = await blocking(ws.export_patch, run_id, base, head)
         Path(patch).expanduser().write_text(text)
-        return {"patch": str(Path(patch).expanduser()), "bytes": len(text)}
+        return await _applied(run_id, {"patch": str(Path(patch).expanduser()), "bytes": len(text)})
     branch = f"factory/{run_id}"
     if new_repo:
         target = await blocking(create_repo, new_repo)
         await blocking(ws.export_to_repo, run_id, head, target, branch)
         _git(["checkout", "-q", "-B", "main", branch], target)
-        return {"repo": str(target), "branch": "main", "sha": head}
+        return await _applied(run_id, {"repo": str(target), "branch": "main", "sha": head})
     if merge:
         repo = Path(run["repo_path"] or "")
         if not run.get("repo_path") or not (repo / ".git").exists():
@@ -293,8 +350,14 @@ async def apply(run_id: str, merge: bool = False, patch: str | None = None,
         if mr.returncode != 0:
             _git(["merge", "--abort"], repo)
             raise ServiceError(f"merge failed: {mr.stdout}{mr.stderr}", 409)
-        return {"repo": str(repo), "branch": start, "merged": branch, "sha": head}
+        return await _applied(run_id, {"repo": str(repo), "branch": start, "merged": branch, "sha": head})
     raise ServiceError("choose one of --merge, --patch FILE or --new-repo NAME")
+
+
+async def _applied(run_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Record the delivery so the run view can show it; every apply is its own event."""
+    await blocking(c().storage.events.append, run_id, None, "applied", result, f"applied:{secrets.token_hex(8)}")
+    return result
 
 
 # ---------------------------------------------------------------- upgrades (Section 5.6)

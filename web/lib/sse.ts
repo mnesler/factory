@@ -7,7 +7,7 @@ export const EVENT_KINDS = [
   "runs", "node_started", "node_outcome", "tool_call", "tool_round", "tool_node", "verify", "check_red", "lock", "seal",
   "handoffs", "handoff_delivered", "watchdog_events", "judge_verdicts", "verdict_outcome", "review_verdicts",
   "ci_results", "forge_runs", "pause_answered", "inbox_discarded", "reserved_keys_dropped", "restart_node",
-  "plan_rejected", "memory", "message",
+  "plan_rejected", "memory", "postmortems", "message", "applied",
 ];
 
 /**

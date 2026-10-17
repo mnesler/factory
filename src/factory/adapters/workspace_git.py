@@ -199,6 +199,27 @@ class GitWorkspace:
         proc = run_git(["log", f"-{n}", "--format=%s"], cwd=p.work, check=False)
         return proc.stdout.decode(errors="replace").splitlines() if proc.returncode == 0 else []
 
+    def head(self, run_id: str) -> str | None:
+        proc = self._snap(run_id, ["rev-parse", "-q", "--verify", "refs/factory/head"], check=False)
+        return proc.stdout.decode().strip() or None
+
+    def log(self, run_id: str, base: str, head: str, limit: int = 200) -> list[dict[str, object]]:
+        out = self._snap(run_id, ["-c", "core.quotePath=false", "log", "--topo-order", f"-{limit}", "--no-renames",
+                                  "--numstat", "--summary", "--format=%x1e%H%x1f%P%x1f%cI%x1f%s",
+                                  f"{base}..{head}"]).stdout.decode(errors="replace")
+        commits: list[dict[str, object]] = []
+        for record in out.split("\x1e")[1:]:
+            header, _, body = record.partition("\n")
+            sha, parents, at, subject = header.split("\x1f", 3)
+            commits.append({"sha": sha, "parents": parents.split(), "at": at, "subject": subject,
+                            "files": _parse_stat(body)})
+        return commits
+
+    def diff_stat(self, run_id: str, a: str, b: str) -> list[dict[str, object]]:
+        out = self._snap(run_id, ["-c", "core.quotePath=false", "diff", "--no-renames", "--numstat", "--summary",
+                                  a, b]).stdout.decode(errors="replace")
+        return _parse_stat(out)
+
     def merge_base_is(self, run_id: str, ancestor: str, sha: str) -> bool:
         return self._snap(run_id, ["merge-base", "--is-ancestor", ancestor, sha], check=False).returncode == 0
 
@@ -275,6 +296,21 @@ class GitWorkspace:
         p = self.paths(run_id)
         if p.root.exists():
             shutil.rmtree(p.root, ignore_errors=True)
+
+
+def _parse_stat(text: str) -> list[dict[str, object]]:
+    """Parse `--numstat --summary` output into per-file rows, sorted by path."""
+    files: dict[str, dict[str, object]] = {}
+    for line in text.splitlines():
+        if "\t" in line:
+            adds, dels, path = line.split("\t", 2)
+            files[path] = {"path": path, "status": "M", "additions": None if adds == "-" else int(adds),
+                           "deletions": None if dels == "-" else int(dels)}
+        elif line.startswith((" create mode ", " delete mode ")):
+            path = line.split(" ", 4)[4]
+            if path in files:
+                files[path]["status"] = "A" if line.startswith(" create") else "D"
+    return [files[k] for k in sorted(files)]
 
 
 def make_temp_index() -> Path:

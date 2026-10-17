@@ -21,7 +21,7 @@ from tests.conftest import default_storage_backend, storage_overrides
 class Engine:
     def __init__(self, home: Path, script: Callable[..., Any], config: dict[str, Any] | None = None,
                  storage: str | None = None, **container_overrides: Any):
-        base = {"sandbox": {"backend": "none"}, "judges": {"enabled": False},
+        base = {"sandbox": {"backend": "none"}, "judges": {"enabled": False}, "postmortem": {"enabled": False},
                 "notify": {"backend": "recording", "desktop": False}}
         base = deep_merge(base, storage_overrides(storage or default_storage_backend()))
         self.cfg = load_config(home, deep_merge(base, config or {}))
@@ -105,6 +105,27 @@ class Engine:
 
     def outcomes(self, run_id: str, node: str | None = None) -> list[dict[str, Any]]:
         return [e["payload"]["outcome"] for e in self.events(run_id, "node_outcome") if node in (None, e["node_id"])]
+
+    async def sweep(self, timeout: float = 60) -> list[int]:
+        """A post-mortem sweep; waits for every post-mortem it enqueued."""
+        import secrets
+
+        from dbos import SetWorkflowID
+
+        from factory.engine.postmortem import postmortem_sweep_now
+
+        with SetWorkflowID(f"test-sweep-{secrets.token_hex(4)}"):
+            handle = await DBOS.start_workflow_async(postmortem_sweep_now, "test")
+        ids = await handle.get_result()
+        for pid in ids:
+            await self.wait_postmortem(pid, timeout)
+        return ids
+
+    async def wait_postmortem(self, postmortem_id: int, timeout: float = 60) -> dict[str, Any]:
+        pm = self.c.storage.postmortems.get(postmortem_id)
+        handle = await DBOS.retrieve_workflow_async(f"{pm['run_id']}/postmortem/{postmortem_id}")
+        await asyncio.wait_for(handle.get_result(), timeout)
+        return self.c.storage.postmortems.get(postmortem_id)
 
     def node_sequence(self, run_id: str) -> list[str]:
         return [e["node_id"] for e in self.events(run_id, "node_started")]

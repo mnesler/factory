@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Brain, Factory, Gauge, Inbox, Plus, Rocket, Siren } from "lucide-react";
+import { Activity, BookOpen, Brain, Factory, Gauge, Inbox, Lightbulb, Plus, Rocket, Siren } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -10,9 +10,11 @@ const LINKS = [
   { href: "/new/", label: "New run", Icon: Plus },
   { href: "/queue/", label: "Queue", Icon: Inbox },
   { href: "/memory/", label: "Memory", Icon: Brain },
+  { href: "/lessons/", label: "Lessons", Icon: Lightbulb },
   { href: "/calibration/", label: "Calibration", Icon: Gauge },
   { href: "/releases/", label: "Releases", Icon: Rocket },
   { href: "/incidents/", label: "Incidents", Icon: Siren },
+  { href: "/help/", label: "Guide", Icon: BookOpen },
 ];
 
 export function Nav() {

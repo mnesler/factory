@@ -55,6 +55,9 @@ def dbos_config(cont: Container) -> DBOSConfig:
         "application_version": app_version(),
         "run_admin_server": False,
         "log_level": "WARNING",
+        "otel_attribute_format": "semconv",
+        # Spans only: the providers and exporters are installed by factory.telemetry before launch.
+        "enable_otlp": cont.config.telemetry.enabled and cont.config.telemetry.traces,
     }
     return cfg
 

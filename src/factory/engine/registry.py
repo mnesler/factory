@@ -17,6 +17,7 @@ from factory.engine import (  # noqa: F401 - importing registers the workflows a
     judges,
     maintenance,
     nodes,
+    postmortem,
     reconciler,
     release,
     router,
@@ -30,13 +31,14 @@ log = logging.getLogger("factory.registry")
 def register_agents(cont: Container) -> None:
     """Agents are module-level with stable names; their models resolve through the container at request time."""
     _ = (codergen.CODERGEN_AGENT, codergen.PLAN_AGENT, judges.TIER1_AGENT, judges.TIER2_AGENT,
-         judges.REVIEW_AGENT, judges.JUDGE_NODE_AGENT)
+         judges.REVIEW_AGENT, judges.JUDGE_NODE_AGENT, postmortem.POSTMORTEM_AGENT)
 
 
 async def register_schedules(cont: Container) -> None:
-
-
     schedules = [("factory-blob-sweep", maintenance.blob_sweep_scheduled, "0 17 3 * * *")]
+    if cont.config.postmortem.enabled:
+        schedules.append(("factory-postmortem-sweep", postmortem.postmortem_sweep_scheduled,
+                          reconciler.cron_for(cont.config.postmortem.sweep_interval)))
     if cont.config.forge_mode and cont.forge is not None:
         schedules.append(("factory-reconciler", reconciler.reconciler_scheduled,
                           reconciler.cron_for(cont.config.forge.reconcile_interval)))

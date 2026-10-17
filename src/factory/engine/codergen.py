@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from dbos import DBOS, SetWorkflowID
+from dbos import DBOS, PropagateOtelContext, SetWorkflowID
 from dbos._error import DBOSMaxStepRetriesExceeded
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import AbstractCapability
@@ -25,6 +25,7 @@ from pydantic_ai.usage import UsageLimits
 
 from factory.domain.issue import PlanOutput
 from factory.domain.outcome import Outcome, StageStatus
+from factory.domain.postmortem import NOTES_FILE, apply_overlays
 from factory.domain.prompts import BASE_INSTRUCTIONS
 from factory.engine.runtime import blocking, c, queue
 from factory.engine.steps import (
@@ -199,7 +200,7 @@ class Supervisor(AbstractCapability[CodergenDeps]):
         d.judges += 1
         aux = await queue("aux")
         wid = f"{DBOS.workflow_id}:judge:{d.round_no}" + (f".{d.judges}" if d.judges > 1 else "")
-        with SetWorkflowID(wid):
+        with SetWorkflowID(wid), PropagateOtelContext():
             await aux.enqueue_async(judge_workflow, d.run_id, d.node_id, trip["watchdog_event_id"],
                                     DBOS.workflow_id)
 
@@ -351,7 +352,7 @@ async def build_session(run_id: str, node_id: str, sha: str, model_name: str, ru
     branch = ((run or {}).get("options") or {}).get("branch", "")
     files = await blocking(ws.files_at, run_id, sha)
     project = []
-    for name in ("AGENTS.md", "CLAUDE.md"):
+    for name in ("AGENTS.md", "CLAUDE.md", NOTES_FILE):
         if name in files:
             data = await blocking(ws.read_at, run_id, sha, name)
             if data:
@@ -366,7 +367,8 @@ async def build_session(run_id: str, node_id: str, sha: str, model_name: str, ru
            f"Date: {datetime.now(UTC).date().isoformat()}\nModel: {model_name}\nNode: {node_id}")
     git = (f"Branch: {branch}\nChanged since the run's base: {len(changed)} file(s)\n"
            "Recent commits:\n" + "\n".join(f"- {s}" for s in subjects))
-    parts = [BASE_INSTRUCTIONS, "## Environment\n" + env, "## Git\n" + git]
+    overlays = ((run or {}).get("options") or {}).get("overlays") or []
+    parts = [apply_overlays(BASE_INSTRUCTIONS, overlays, "base"), "## Environment\n" + env, "## Git\n" + git]
     if proj_text:
         parts.append("## Project instructions\n" + proj_text)
     if run_context:
@@ -387,12 +389,13 @@ def _provider_signal(exc: BaseException) -> str:
 async def codergen_workflow(run_id: str, node_id: str, visit: int, params: dict[str, Any]) -> dict[str, Any]:
     """params: role, node_type, prompt, entry_sha, lock, scope, run_context, steering, model_overrides."""
     cont = c()
+    role = params.get("role")
     overrides = params.get("model_overrides") or {}
-    _overrides.set(overrides)
-    model_name = cont.models.model_name("codergen", overrides)
+    # Pin this node's stage model (plan, author_acceptance, implement) as the `codergen` model for its agent.
+    model_name = cont.models.model_name(role or "codergen", overrides)
+    _overrides.set({**overrides, "codergen": model_name})
     instructions = await build_session(run_id, node_id, params["entry_sha"], model_name,
                                        params.get("run_context", ""))
-    role = params.get("role")
     agent = PLAN_AGENT if role == "plan" else CODERGEN_AGENT
     counter = PauseCounter()
 

@@ -21,6 +21,10 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./traefik-dynamic.yaml:/etc/traefik/dynamic.yaml:ro
     extra_hosts: ["host.docker.internal:host-gateway"]
+    networks:
+      default:
+        # Containers (Drone's OAuth token exchange, CI steps) reach the *.localhost names through Traefik too.
+        aliases: [gitea.localhost, drone.localhost, sonar.localhost, registry.localhost]
 
   postgres:
     image: postgres:16
@@ -88,6 +92,8 @@ services:
       SONAR_JDBC_URL: jdbc:postgresql://sonar-db:5432/sonar
       SONAR_JDBC_USERNAME: sonar
       SONAR_JDBC_PASSWORD: ${SONAR_DB_PASSWORD:-sonar}
+      # Docker Desktop's VM keeps vm.max_map_count below what Elasticsearch's bootstrap check wants.
+      SONAR_SEARCH_JAVAADDITIONALOPTS: -Dnode.store.allow_mmap=false
     volumes: [sonarqube:/opt/sonarqube/data]
     depends_on: [sonar-db]
     labels:

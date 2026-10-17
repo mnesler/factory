@@ -11,3 +11,4 @@ web/out/
 src/factory/static/
 *.egg-info/
 *.tsbuildinfo
+stack/.env

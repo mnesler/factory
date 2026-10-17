@@ -258,8 +258,63 @@ incidents = Table(
     idem(),
 )
 
+postmortems = Table(
+    "postmortems", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("run_id", String(255), nullable=False, index=True),
+    Column("trigger", String(32), nullable=False),
+    Column("incident_id", Integer),
+    Column("status", String(32), nullable=False),  # skipped | pending | done | error
+    Column("outcome_quality", String(32)),
+    Column("root_cause", String(32)),
+    Column("first_bad_event", Integer),
+    Column("narrative", Text),
+    Column("lesson_ids", JSON, nullable=False, default=list),
+    Column("dropped", JSON, nullable=False, default=list),
+    Column("model_used", String(255)),
+    Column("error", Text),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("finished_at", UTCDateTime),
+    idem(),
+)
+
+lessons = Table(
+    "lessons", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("kind", String(32), nullable=False),  # memory | project_note | factory_change | environment
+    Column("scope", String(255), nullable=False),
+    Column("repo", Text),  # forge OWNER/REPO, or the local repository path
+    Column("target", String(64)),
+    Column("text", Text, nullable=False),
+    Column("key", String(64), nullable=False, index=True),
+    Column("status", String(32), nullable=False),  # proposed | accepted | rejected | applied
+    Column("occurrences", Integer, nullable=False, default=1),
+    Column("run_ids", JSON, nullable=False, default=list),
+    Column("evidence", JSON, nullable=False, default=list),
+    Column("signature", String(255)),
+    Column("action", String(32)),
+    Column("result", JSON),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("updated_at", UTCDateTime),
+    Column("decided_at", UTCDateTime),
+    Column("decided_by", String(255)),
+    idem(),
+)
+
+prompt_overlays = Table(
+    "prompt_overlays", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("target", String(64), nullable=False),
+    Column("text", Text, nullable=False),
+    Column("status", String(32), nullable=False),  # active | disabled
+    Column("lesson_id", Integer),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("disabled_at", UTCDateTime),
+    idem(),
+)
+
 # Tables whose rows belong to a run: every write also appends a run_events row in the same transaction.
 RUN_TABLES = {
     "runs": "id", "handoffs": "run_id", "watchdog_events": "run_id", "judge_verdicts": "run_id",
-    "review_verdicts": "run_id", "ci_results": "run_id", "forge_runs": "run_id",
+    "review_verdicts": "run_id", "ci_results": "run_id", "forge_runs": "run_id", "postmortems": "run_id",
 }

@@ -65,6 +65,9 @@ class SqlStorage:
         self.ci_results = RowsRepo(self, S.ci_results)
         self.deployments = RowsRepo(self, S.deployments)
         self.incidents = IncidentsRepo(self)
+        self.postmortems = PostmortemsRepo(self)
+        self.lessons = LessonsRepo(self)
+        self.overlays = OverlaysRepo(self)
 
     # ---- port surface
     def dbos_system_database_url(self) -> str:
@@ -654,3 +657,105 @@ class IncidentsRepo(_Repo):
         with self.s.read() as conn:
             return conn.execute(select(func.count()).select_from(t).where(
                 t.c.first_seen_at >= datetime.fromisoformat(since_iso))).scalar() or 0
+
+
+class PostmortemsRepo(_Repo):
+    def insert(self, row: dict[str, Any], idem_key: str) -> InsertResult:
+        with Tx(self.s) as conn:
+            return self.s.insert_idempotent(conn, S.postmortems, row, idem_key)
+
+    def get(self, postmortem_id: int) -> dict[str, Any] | None:
+        t = S.postmortems
+        with self.s.read() as conn:
+            return _row(conn.execute(select(t).where(t.c.id == postmortem_id)).first())
+
+    def find(self, idem_key: str) -> dict[str, Any] | None:
+        t = S.postmortems
+        with self.s.read() as conn:
+            return _row(conn.execute(select(t).where(t.c.idem_key == idem_key)).first())
+
+    def list(self, run_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+        t = S.postmortems
+        q = select(t).order_by(t.c.id.desc())
+        if run_id:
+            q = q.where(t.c.run_id == run_id)
+        if status:
+            q = q.where(t.c.status == status)
+        with self.s.read() as conn:
+            return [_row(r) for r in conn.execute(q)]
+
+    def update(self, postmortem_id: int, fields: dict[str, Any], idem_key: str) -> None:
+        t = S.postmortems
+        with Tx(self.s) as conn:
+            row = conn.execute(select(t.c.run_id).where(t.c.id == postmortem_id)).first()
+            conn.execute(update(t).where(t.c.id == postmortem_id).values(**fields))
+            if row is not None:
+                self.s.append_event(conn, row[0], None, "postmortems", {"id": postmortem_id, **fields}, idem_key)
+
+
+class LessonsRepo(_Repo):
+    def insert(self, row: dict[str, Any], idem_key: str) -> InsertResult:
+        with Tx(self.s) as conn:
+            return self.s.insert_idempotent(conn, S.lessons, {"updated_at": utcnow(), **row}, idem_key)
+
+    def get(self, lesson_id: int) -> dict[str, Any] | None:
+        t = S.lessons
+        with self.s.read() as conn:
+            return _row(conn.execute(select(t).where(t.c.id == lesson_id)).first())
+
+    def list(self, status: str | None = None, scope: str | None = None,
+             kind: str | None = None) -> list[dict[str, Any]]:
+        t = S.lessons
+        q = select(t).order_by(t.c.occurrences.desc(), t.c.id.desc())
+        for col, v in (("status", status), ("scope", scope), ("kind", kind)):
+            if v:
+                q = q.where(t.c[col] == v)
+        with self.s.read() as conn:
+            return [_row(r) for r in conn.execute(q)]
+
+    def find_by_key(self, key: str) -> dict[str, Any] | None:
+        """The lesson with this deduplication key, whatever its status (a rejected one stays rejected)."""
+        t = S.lessons
+        with self.s.read() as conn:
+            return _row(conn.execute(select(t).where(t.c.key == key).order_by(t.c.id)).first())
+
+    def update(self, lesson_id: int, fields: dict[str, Any]) -> None:
+        t = S.lessons
+        with Tx(self.s) as conn:
+            conn.execute(update(t).where(t.c.id == lesson_id).values(updated_at=utcnow(), **fields))
+
+    def add_occurrence(self, lesson_id: int, run_id: str, evidence: list[int]) -> bool:
+        """Adds a run to a lesson. Idempotent per run: returns False when the run was already counted."""
+        t = S.lessons
+        with Tx(self.s) as conn:
+            row = conn.execute(select(t.c.run_ids, t.c.evidence).where(t.c.id == lesson_id)).first()
+            if row is None or run_id in (row[0] or []):
+                return False
+            conn.execute(update(t).where(t.c.id == lesson_id).values(
+                run_ids=[*(row[0] or []), run_id], evidence=[*(row[1] or []), *evidence][-50:],
+                occurrences=len(row[0] or []) + 1, updated_at=utcnow()))
+            return True
+
+
+class OverlaysRepo(_Repo):
+    def insert(self, row: dict[str, Any], idem_key: str) -> InsertResult:
+        with Tx(self.s) as conn:
+            return self.s.insert_idempotent(conn, S.prompt_overlays, row, idem_key)
+
+    def get(self, overlay_id: int) -> dict[str, Any] | None:
+        t = S.prompt_overlays
+        with self.s.read() as conn:
+            return _row(conn.execute(select(t).where(t.c.id == overlay_id)).first())
+
+    def list(self, status: str | None = None) -> list[dict[str, Any]]:
+        t = S.prompt_overlays
+        q = select(t).order_by(t.c.id)
+        if status:
+            q = q.where(t.c.status == status)
+        with self.s.read() as conn:
+            return [_row(r) for r in conn.execute(q)]
+
+    def update(self, overlay_id: int, fields: dict[str, Any]) -> None:
+        t = S.prompt_overlays
+        with Tx(self.s) as conn:
+            conn.execute(update(t).where(t.c.id == overlay_id).values(**fields))

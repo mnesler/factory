@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -24,6 +25,16 @@ from factory.daemon.sse import stream
 from factory.engine import service
 
 router = APIRouter(prefix="/api")
+
+_SHA = re.compile(r"[0-9a-f]{4,64}")
+FILE_VIEW_LIMIT = 512 * 1024
+
+
+def _sha(value: str) -> str:
+    """Revisions from the client reach git as arguments, so only bare hex object names are accepted."""
+    if not _SHA.fullmatch(value):
+        raise HTTPException(400, f"not a commit SHA: {value!r}")
+    return value
 
 
 def _last_event_id(request: Request, after: int | None) -> int:
@@ -95,8 +106,38 @@ async def apply(run_id: str, req: ApplyRequest) -> dict[str, Any]:
 async def diff(run_id: str, a: str, b: str, c: Container = Depends(get_container)) -> dict[str, Any]:
     if not c.workspace.exists(run_id):
         raise HTTPException(404, "no workspace for this run")
-    text = await asyncio.to_thread(c.workspace.diff, run_id, a, b)
+    text = await asyncio.to_thread(c.workspace.diff, run_id, _sha(a), _sha(b))
     return {"diff": text}
+
+
+@router.get("/runs/{run_id}/git")
+async def git_view(run_id: str, limit: int = 200) -> dict[str, Any]:
+    return await service.git_view(run_id, max(1, min(limit, 1000)))
+
+
+@router.get("/runs/{run_id}/file")
+async def file_at(run_id: str, sha: str, path: str, c: Container = Depends(get_container)) -> dict[str, Any]:
+    if not c.workspace.exists(run_id):
+        raise HTTPException(404, "no workspace for this run")
+    data = await asyncio.to_thread(c.workspace.read_at, run_id, _sha(sha), path)
+    if data is None:
+        raise HTTPException(404, f"{path} does not exist at {sha[:10]}")
+    binary = b"\0" in data[:8000]
+    text = None if binary else data[:FILE_VIEW_LIMIT].decode(errors="replace")
+    return {"path": path, "sha": sha, "size": len(data), "binary": binary, "text": text,
+            "truncated": not binary and len(data) > FILE_VIEW_LIMIT}
+
+
+@router.get("/runs/{run_id}/patch")
+async def patch(run_id: str, c: Container = Depends(get_container)) -> Response:
+    run = await service.get_run(run_id)
+    base, head = run["run"].get("base_sha"), run["run"].get("head_sha")
+    if not base or not head or not c.workspace.exists(run_id):
+        raise HTTPException(404, "the run has no changes yet")
+    text = await asyncio.to_thread(c.workspace.export_patch, run_id, base, head)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", run_id)
+    return Response(text, media_type="text/x-diff; charset=utf-8",
+                    headers={"content-disposition": f'attachment; filename="{name}.patch"'})
 
 
 @router.get("/runs/{run_id}/details")
@@ -108,6 +149,7 @@ async def details(run_id: str, c: Container = Depends(get_container)) -> dict[st
         "verdicts": await asyncio.to_thread(s.verdicts.list, run_id),
         "reviews": await asyncio.to_thread(s.reviews.list, run_id=run_id),
         "ci": await asyncio.to_thread(s.ci_results.list, run_id=run_id),
+        "postmortems": await asyncio.to_thread(s.postmortems.list, run_id),
     }
 
 
@@ -117,6 +159,11 @@ async def blob(digest: str, c: Container = Depends(get_container)) -> Response:
     if data is None:
         raise HTTPException(404)
     return Response(data, media_type="text/plain; charset=utf-8")
+
+
+@router.get("/models")
+async def models() -> list[dict[str, Any]]:
+    return service.model_stages()
 
 
 @router.get("/graphs/{name}")
@@ -177,6 +224,120 @@ async def memory_action(memory_id: int, action: str, c: Container = Depends(get_
         raise HTTPException(404)
     await asyncio.to_thread(set_status, memory_id, "retired" if action == "retire" else "confirmed")
     return await asyncio.to_thread(c.storage.memory.get, memory_id)
+
+
+# ---------------------------------------------------------------- post-mortems, lessons, overlays (Section 12.3-12.5)
+
+
+class LessonEdit(BaseModel):
+    text: str
+
+
+class LessonAccept(BaseModel):
+    merge: bool = False
+    user: str = ""
+
+
+class OverlayCreate(BaseModel):
+    target: str
+    text: str
+
+
+@router.get("/postmortems")
+async def postmortems(status: str | None = None, c: Container = Depends(get_container)) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(c.storage.postmortems.list, None, status)
+
+
+@router.get("/postmortems/{postmortem_id}")
+async def postmortem_item(postmortem_id: int, c: Container = Depends(get_container)) -> dict[str, Any]:
+    row = await asyncio.to_thread(c.storage.postmortems.get, postmortem_id)
+    if row is None:
+        raise HTTPException(404)
+    return row
+
+
+@router.post("/postmortems/sweep")
+async def postmortem_sweep() -> dict[str, Any]:
+    import secrets
+
+    from dbos import DBOS, SetWorkflowID
+
+    from factory.engine.postmortem import postmortem_sweep_now
+
+    with SetWorkflowID(f"postmortem-sweep:{secrets.token_hex(4)}"):
+        handle = await DBOS.start_workflow_async(postmortem_sweep_now, "api")
+    return {"pending": await handle.get_result()}
+
+
+@router.post("/runs/{run_id}/postmortem")
+async def run_postmortem(run_id: str, wait: bool = False, c: Container = Depends(get_container)) -> dict[str, Any]:
+    from dbos import DBOS
+
+    from factory.engine.postmortem import request_postmortem
+
+    res = await request_postmortem(run_id)
+    if wait:
+        handle = await DBOS.retrieve_workflow_async(f"{run_id}/postmortem/{res['postmortem_id']}")
+        await handle.get_result()
+        return await asyncio.to_thread(c.storage.postmortems.get, res["postmortem_id"]) or res
+    return res
+
+
+@router.get("/lessons")
+async def lessons(status: str | None = None, kind: str | None = None,
+                  c: Container = Depends(get_container)) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(c.storage.lessons.list, status, None, kind)
+
+
+@router.get("/lessons/{lesson_id}")
+async def lesson_item(lesson_id: int, c: Container = Depends(get_container)) -> dict[str, Any]:
+    row = await asyncio.to_thread(c.storage.lessons.get, lesson_id)
+    if row is None:
+        raise HTTPException(404)
+    return row
+
+
+@router.post("/lessons/{lesson_id}/accept")
+async def lesson_accept(lesson_id: int, req: LessonAccept | None = None) -> dict[str, Any]:
+    from factory.engine.postmortem import accept_lesson
+
+    req = req or LessonAccept()
+    return await asyncio.to_thread(accept_lesson, lesson_id, req.user, req.merge)
+
+
+@router.post("/lessons/{lesson_id}/reject")
+async def lesson_reject(lesson_id: int) -> dict[str, Any]:
+    from factory.engine.postmortem import reject_lesson
+
+    return await asyncio.to_thread(reject_lesson, lesson_id)
+
+
+@router.post("/lessons/{lesson_id}/edit")
+async def lesson_edit(lesson_id: int, req: LessonEdit) -> dict[str, Any]:
+    from factory.engine.postmortem import edit_lesson
+
+    return await asyncio.to_thread(edit_lesson, lesson_id, req.text)
+
+
+@router.get("/overlays")
+async def overlays(c: Container = Depends(get_container)) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(c.storage.overlays.list)
+
+
+@router.post("/overlays")
+async def overlay_create(req: OverlayCreate) -> dict[str, Any]:
+    from factory.engine.postmortem import add_overlay
+
+    return await asyncio.to_thread(add_overlay, req.target, req.text)
+
+
+@router.post("/overlays/{overlay_id}/{action}")
+async def overlay_action(overlay_id: int, action: str) -> dict[str, Any]:
+    from factory.engine.postmortem import set_overlay_status
+
+    if action not in ("disable", "enable"):
+        raise HTTPException(400, "action must be disable or enable")
+    return await asyncio.to_thread(set_overlay_status, overlay_id, "disabled" if action == "disable" else "active")
 
 
 @router.get("/calibration")
@@ -250,10 +411,14 @@ async def forge_onboard(body: _RepoBody, c: Container = Depends(get_container)) 
 
 
 @router.get("/forge/link")
-async def forge_link(repo: str, issue: int | None = None, pr: int | None = None,
-                     c: Container = Depends(get_container)) -> Response:
+async def forge_link(repo: str, issue: int | None = None, pr: int | None = None, branch: str | None = None,
+                     path: str = "", c: Container = Depends(get_container)) -> Response:
+    from urllib.parse import quote
+
     from fastapi.responses import RedirectResponse
 
+    if branch:
+        return RedirectResponse(f"{c.config.forge.url}/{repo}/src/branch/{quote(branch)}/{quote(path)}")
     kind = "pulls" if pr else "issues"
     return RedirectResponse(f"{c.config.forge.url}/{repo}/{kind}/{pr or issue}")
 

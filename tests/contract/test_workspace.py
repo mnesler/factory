@@ -125,3 +125,25 @@ def test_greenfield(tmp_path):
     w = GitWorkspace(tmp_path / "home")
     base = w.init_standalone("g", None, "factory/g")
     assert w.files_at("g", base) == [] and w.init_standalone("g", None, "factory/g") == base
+
+
+def test_log_and_diff_stat_describe_the_snapshot_chain(ws):
+    w, base, _ = ws
+    work = w.paths("r").work
+    (work / "b.txt").write_text("b\nb\n")
+    s1 = w.snapshot("r", base, "Implement:1")
+    (work / "a.txt").unlink()
+    (work / "b.txt").write_text("b\n")
+    (work / "bin.dat").write_bytes(b"\0\1\2")
+    s2 = w.snapshot("r", s1, "Implement:2")
+    assert w.head("r") == s2
+    log = w.log("r", base, s2)
+    assert [c["sha"] for c in log] == [s2, s1] and log[0]["parents"] == [s1]
+    assert [c["subject"] for c in log] == ["Implement:2", "Implement:1"] and log[0]["at"]
+    assert log[1]["files"] == [{"path": "b.txt", "status": "A", "additions": 2, "deletions": 0}]
+    assert w.diff_stat("r", base, s2) == [
+        {"path": "a.txt", "status": "D", "additions": 0, "deletions": 1},
+        {"path": "b.txt", "status": "A", "additions": 1, "deletions": 0},
+        {"path": "bin.dat", "status": "A", "additions": None, "deletions": None},
+    ]
+    assert w.log("r", s2, s2) == [] and w.diff_stat("r", s2, s2) == []

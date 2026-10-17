@@ -3,16 +3,20 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, OctagonX, Send } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useMemo, useState } from "react";
+import { RunModels } from "@/components/model-picker";
+import { Changes } from "@/components/run/changes";
 import { Dag } from "@/components/run/dag";
 import { layout } from "@/components/run/graph-layout";
 import { PauseCard } from "@/components/run/pause-card";
-import { Pipeline } from "@/components/run/pipeline";
+import { PostmortemCard } from "@/components/run/postmortem-card";
+import { NextStep } from "@/components/run/next-step";
+import { PHASES, Pipeline, phaseOf } from "@/components/run/pipeline";
 import { Timeline } from "@/components/run/timeline";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/inputs";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api, type Run, type RunEvent } from "@/lib/api";
+import { api, type Postmortem, type Run, type RunEvent } from "@/lib/api";
 import { useEventStream } from "@/lib/sse";
 import { StatusBadge } from "@/lib/status";
 import { duration, shortSha } from "@/lib/utils";
@@ -52,7 +56,11 @@ function RunView({ id }: { id: string }) {
     return out;
   }, [baseStates, run?.pause, run?.status, run?.current_node, data?.graph]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [tab, setTab] = useState("changes");
   const [steer, setSteer] = useState("");
+  const gitVersion = useMemo(() => events.filter((e) => ["tool_call", "node_outcome", "lock", "applied"].includes(e.kind)).length, [events]);
+  const git = useQuery({ queryKey: ["git", id, gitVersion], queryFn: () => api.git(id), enabled: !!data, placeholderData: (p) => p });
+  const applied = useMemo(() => [...events].reverse().find((e) => e.kind === "applied")?.payload ?? null, [events]);
   const details = useQuery({ queryKey: ["details", id, events.length], queryFn: () => api.details(id), enabled: !!data });
   if (error) return <p className="text-status-failed">{String((error as Error).message)}</p>;
   if (!data || !run) return <p className="text-muted-foreground">Loading…</p>;
@@ -65,6 +73,14 @@ function RunView({ id }: { id: string }) {
   const win = pause ? details.data?.watchdog?.find((w: any) => w.id === (pause as any).watchdog_event_id)?.raw_window : undefined;
   const issue = run.options?.issue;
   const forge = data.forge;
+  const done = ["succeeded", "failed", "stopped"].includes(run.status);
+  const postmortems = (details.data?.postmortems ?? []) as Postmortem[];
+  const phase = PHASES.find((p) => p.id === phaseOf(graph?.nodes.find((n) => n.id === run.current_node)));
+  const openNode = (node: string) => { setSelected(node); setTab("activity"); };
+  const showChanges = () => { setTab("changes"); document.getElementById("run-tabs")?.scrollIntoView({ behavior: "smooth" }); };
+  const deliverExtra = run.mode === "standalone" && !branched
+    ? { label: "Apply", status: applied ? "succeeded" : run.status === "succeeded" ? "paused" : "pending", onClick: showChanges }
+    : undefined;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -83,6 +99,7 @@ function RunView({ id }: { id: string }) {
             {run.head_sha && ` · head ${shortSha(run.head_sha)}`}
             {forge?.sealed_sha && ` · sealed ${shortSha(forge.sealed_sha)}`}
           </p>
+          {data.models && <RunModels models={data.models} />}
           {forge && (
             <p className="flex gap-3 text-sm">
               <a className="inline-flex items-center gap-1 hover:underline" href={`/api/forge/link?repo=${forge.repo}&issue=${forge.issue_number}`}>
@@ -97,7 +114,7 @@ function RunView({ id }: { id: string }) {
           )}
           {run.error && <p className="text-sm text-status-failed">{run.error}</p>}
         </div>
-        {!["succeeded", "failed", "stopped"].includes(run.status) && (
+        {!done && (
           <div className="flex w-full max-w-md items-start gap-2">
             <Textarea placeholder="Steer the current node…" value={steer} onChange={(e) => setSteer(e.target.value)} className="min-h-9" />
             <Button variant="outline" disabled={!steer} onClick={async () => { await api.steer(id, steer); setSteer(""); }} title="Steer">
@@ -110,39 +127,49 @@ function RunView({ id }: { id: string }) {
         )}
       </div>
 
-      {pause && <PauseCard key={pause.pause_id} runId={id} pause={pause} window={win} />}
-
       {graph && (
         <Card>
           <CardContent className="pt-4">
             {branched ? (
-              <Dag nodes={graph.nodes} edges={graph.edges} states={states} selected={current} onSelect={setSelected} />
+              <Dag nodes={graph.nodes} edges={graph.edges} states={states} selected={current} onSelect={openNode} />
             ) : (
-              <Pipeline nodes={graph.nodes} order={order} states={states} selected={current} onSelect={setSelected} />
+              <Pipeline nodes={graph.nodes} order={order} states={states} selected={current} onSelect={openNode} deliverExtra={deliverExtra} />
             )}
           </CardContent>
         </Card>
       )}
 
-      <Tabs defaultValue="timeline">
-        <TabsList>
-          <TabsTrigger value="timeline">{current ?? "Timeline"}</TabsTrigger>
+      <NextStep run={run} forge={forge} applied={applied} phase={phase} onShowChanges={showChanges} />
+
+      {pause && <PauseCard key={pause.pause_id} runId={id} pause={pause} window={win} />}
+
+      {done && (run.status !== "succeeded" || postmortems.some((p) => p.status !== "skipped")) && (
+        <PostmortemCard runId={id} postmortems={postmortems} />
+      )}
+
+      <Tabs value={tab} onValueChange={setTab} id="run-tabs" className="scroll-mt-16">
+        <TabsList className="h-auto flex-wrap">
+          <TabsTrigger value="changes" data-testid="tab-changes">Changes</TabsTrigger>
+          <TabsTrigger value="activity">Activity{current ? `: ${current}` : ""}</TabsTrigger>
           <TabsTrigger value="reviews">Reviews</TabsTrigger>
           <TabsTrigger value="ci">CI</TabsTrigger>
           <TabsTrigger value="supervision">Supervision</TabsTrigger>
           <TabsTrigger value="events">All events</TabsTrigger>
         </TabsList>
-        <TabsContent value="timeline">
-          <Timeline runId={id} events={nodeEvents} />
+        <TabsContent value="changes">
+          <Changes runId={id} git={git.data} error={git.error} forge={forge} />
+        </TabsContent>
+        <TabsContent value="activity">
+          <Timeline runId={id} git={git.data} events={nodeEvents} />
         </TabsContent>
         <TabsContent value="reviews">
-          <Timeline runId={id} events={events.filter((e) => e.kind === "review_verdicts")} />
+          <Timeline runId={id} git={git.data} events={events.filter((e) => e.kind === "review_verdicts")} />
         </TabsContent>
         <TabsContent value="ci">
-          <Timeline runId={id} events={events.filter((e) => e.kind === "ci_results")} />
+          <Timeline runId={id} git={git.data} events={events.filter((e) => e.kind === "ci_results")} />
         </TabsContent>
         <TabsContent value="supervision">
-          <Timeline runId={id} events={events.filter((e) => ["watchdog_events", "judge_verdicts", "handoffs"].includes(e.kind))} />
+          <Timeline runId={id} git={git.data} events={events.filter((e) => ["watchdog_events", "judge_verdicts", "handoffs"].includes(e.kind))} />
         </TabsContent>
         <TabsContent value="events">
           <Card>

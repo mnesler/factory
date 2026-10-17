@@ -83,9 +83,11 @@ def create_app(cfg: Config, container_overrides: dict[str, Any] | None = None,
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+        from factory import telemetry
         from factory.engine import runtime
 
         cont, lock = prepared or prepare(cfg, container_overrides)
+        telemetry.setup(cfg.telemetry)
         try:
             cont.storage.migrate()
             cont.storage.set_publisher(cont.events.publish)
@@ -102,10 +104,13 @@ def create_app(cfg: Config, container_overrides: dict[str, Any] | None = None,
             yield
         finally:
             runtime.shutdown()
+            telemetry.flush()
             cont.storage.close()
             lock.release()
 
-    app = FastAPI(title="Factory", version=__version__, lifespan=lifespan)
+    # Section 4.1: trace commands, not the UI's polling, live feed and static files.
+    app = FastAPI(title="Factory", version=__version__, lifespan=lifespan,
+                  telemetry={"operation_spans": False, "exclude": lambda scope: scope.get("method") in ("GET", "HEAD")})
 
     from factory.engine.service import ServiceError
 

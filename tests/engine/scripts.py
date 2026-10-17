@@ -38,6 +38,8 @@ class Script:
         self.review: Callable[[list, Any], ModelResponse] = lambda m, i: finish(
             i, decision="approve", findings=[], rationale="ok")
         self.triage: Callable[[list, Any], ModelResponse] = default_triage
+        self.postmortem: Callable[[list, Any], ModelResponse] = lambda m, i: finish(
+            i, outcome_quality="clean", root_cause="flaky", narrative="scripted", lessons=[])
 
     def __call__(self, role: str, messages: list, info: Any) -> ModelResponse:
         if role in ("tier1", "tier2"):
@@ -49,6 +51,9 @@ class Script:
         if role == "triage":
             self.calls.append((role, "", 0))
             return self.triage(messages, info)
+        if role == "postmortem":
+            self.calls.append((role, "", 0))
+            return self.postmortem(messages, info)
         node, step = node_of(info), step_of(messages)
         self.calls.append((role, node, step))
         if step == 0:

@@ -12,7 +12,7 @@ import logging
 from datetime import UTC
 from typing import Any
 
-from dbos import DBOS, SetWorkflowID
+from dbos import DBOS, PropagateOtelContext, SetWorkflowID
 
 from factory.domain import graphs as _builtin_graphs  # noqa: F401 - registers the built-in graphs
 from factory.domain.fidelity import History, render, resolve_fidelity
@@ -20,6 +20,7 @@ from factory.domain.gate import acceptance_path
 from factory.domain.graph import DELIVERY_TYPES, Graph, Node, get_graph
 from factory.domain.issue import Criterion, PlanOutput, criteria_differences
 from factory.domain.outcome import Outcome, StageStatus
+from factory.domain.postmortem import OVERLAY_TARGETS, apply_overlays
 from factory.domain.routing import allowed_updates, check_goal_gates, next_node, retry_key
 from factory.domain.watchdog import Trip, detect_no_progress, detect_review_repeat, findings_signature
 from factory.engine import gate as gate_steps
@@ -78,6 +79,7 @@ def initial_state(run: dict[str, Any], base_sha: str) -> dict[str, Any]:
         "acceptance_key": opts.get("acceptance_key") or run["id"], "issue": opts.get("issue"),
         "model_overrides": run.get("models") or {}, "incoming_fidelity": None,
         "tokens": {"input": 0, "output": 0, "requests": 0}, "ci": {}, "delivery": {},
+        "overlays": opts.get("overlays") or [],
     }
 
 
@@ -140,6 +142,8 @@ def node_prompt(node: Node, state: dict[str, Any]) -> str:
     prompt = node.prompt or f"Carry out the {node.id} stage for the goal."
     if node.role == "author_acceptance":
         prompt = prompt.replace("{acceptance_file}", acceptance_path(state["acceptance_key"]))
+    if node.role in OVERLAY_TARGETS:
+        prompt = apply_overlays(prompt, state.get("overlays") or [], node.role)
     return f"Goal: {state['ctx']['graph.goal']}\n\n{prompt}"
 
 
@@ -194,7 +198,7 @@ async def escalate(run_id: str, node: Node, state: dict[str, Any], trip: Trip, c
 
         aux = await queue("aux")
         n = state["visits"].get(node.id, 0)
-        with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}:judge:{trip.signal}"):
+        with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}:judge:{trip.signal}"), PropagateOtelContext():
             await aux.enqueue_async(judge_workflow, run_id, node.id, routed["watchdog_event_id"], DBOS.workflow_id)
     elif route == "human":
         answer = await human_pause(run_id, node.id, trip.signal, counter, summary=trip.detail or trip.signal,
@@ -277,7 +281,7 @@ async def execute_node(run_id: str, graph: Graph, node: Node, state: dict[str, A
         n = visit(state, node.id)
         aux = await queue("aux")
         prompt = f"{node.prompt}\n\nRun so far:\n{run_context(node, state, graph)}"
-        with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"):
+        with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
             h = await aux.enqueue_async(judge_node_workflow, run_id, node.id, n, prompt)
         return Outcome.model_validate((await h.get_result())["output"])
     if t == "wait.human":
@@ -453,8 +457,9 @@ async def execute_review(run_id: str, node: Node, state: dict[str, Any]) -> Outc
                                             state["ctx"].get("plan.criteria", []),
                                             state["ctx"].get("verify.failures", []))
     review_input["model_overrides"] = state.get("model_overrides") or {}
+    review_input["prompt"] = apply_overlays(review_input["prompt"], state.get("overlays") or [], "review")
     aux = await queue("aux")
-    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"):
+    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
         h = await aux.enqueue_async(review_workflow, run_id, node.id, n, review_input)
     res = await h.get_result()
     verdict = res["verdict"]
@@ -743,7 +748,7 @@ async def _run(run_id: str) -> dict[str, Any]:
         else:
             state["phase_seq"] += 1
             code_q = await queue("code")
-            with SetWorkflowID(f"{state['wf_base']}/code/{state['phase_seq']}"):
+            with SetWorkflowID(f"{state['wf_base']}/code/{state['phase_seq']}"), PropagateOtelContext():
                 handle = await code_q.enqueue_async(code_phase_workflow, run_id, node_id, state)
             result = await handle.get_result()
         state = result["state"]

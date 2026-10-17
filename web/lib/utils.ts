@@ -22,3 +22,19 @@ export function duration(start?: string | null, end?: string | null) {
 export function runHref(id: string) {
   return `/runs/?id=${encodeURIComponent(id)}`;
 }
+
+export function ago(at?: string | null) {
+  if (!at) return "";
+  const s = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+/** Fill an editor link template ({path}, optional {line}) for an absolute path; with no line, `:{line}` is dropped. */
+export function editorHref(template: string, path: string, line?: number | null) {
+  const p = path.startsWith("/") ? path : `/${path}`;
+  const t = line == null ? template.replace(/:?\{line\}/, "") : template.replace("{line}", String(line));
+  return t.replace("{path}", encodeURI(p));
+}
