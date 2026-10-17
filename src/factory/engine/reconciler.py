@@ -83,7 +83,8 @@ async def poll_ci(repo: str) -> list[dict[str, Any]]:
                 continue
             state = classify(build.status, build.errored_before_run)
             msgs.append({"workflow_id": pause["workflow_id"],
-                         "msg": inbox.message("ci_result", state, sha=sha, build=str(build.number))})
+                         "msg": inbox.message("ci_result", state, sha=sha, build=str(build.number),
+                                                        wait=pause.get("wait"))})
         return msgs
 
     return await blocking(go)

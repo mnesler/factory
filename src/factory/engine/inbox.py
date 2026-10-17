@@ -13,8 +13,8 @@ RECV_TIMEOUT_S = 3600  # bounds each recv only
 
 
 def message(kind: str, state: str, *, pause_id: str | None = None, sha: str | None = None,
-            build: str | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"kind": kind, "pause_id": pause_id, "sha": sha, "build": build, "state": state,
+            build: str | None = None, wait: str | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"kind": kind, "pause_id": pause_id, "sha": sha, "build": build, "wait": wait, "state": state,
             "payload": payload or {}}
 
 
@@ -23,7 +23,8 @@ def idempotency_key(msg: dict[str, Any]) -> str:
     if kind == "human_answer":
         return f"human_answer:{msg['pause_id']}"
     if kind == "ci_result":
-        return f"ci_result:{msg['sha']}:{msg['build']}:{msg['state']}"
+        wait = f"{msg['wait']}:" if msg.get("wait") else ""
+        return f"ci_result:{wait}{msg['sha']}:{msg['build']}:{msg['state']}"
     if kind == "pr_state":
         return f"pr_state:{msg['payload'].get('pr')}:{msg['state']}"
     return f"control:{msg['payload'].get('request_id') or msg['state']}"

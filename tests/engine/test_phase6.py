@@ -66,6 +66,25 @@ async def test_drone_error_restarts_once_then_escalates_without_a_round(tmp_home
         assert len(e.ci.restarts()) == 2 and e.run(rid)["round"] == 1
 
 
+async def test_unchanged_sha_after_ci_failure_gets_the_existing_result(tmp_home):
+    def impl(s, m, i, script):  # every visit writes the same file, so round 2 seals the same sha
+        return call("write_file", path="calc.py", content=IMPLEMENTATION) if s == 0 else outcome(i)
+
+    async with forge_engine(tmp_home, forge_script(Implement=impl)) as e:
+        e.ci.set_default("running")
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        pause = await waiting_ci(e, rid)
+        e.ci.script(pause["sha"], ["failure"], failed_steps=["sonar-scan"], logs={"sonar-scan": "QUALITY GATE"})
+        # Drone builds once per sha: the second AwaitCI must take that build's result, not wait for a new one.
+        failures = lambda: [r for r in e.c.storage.ci_results.list(run_id=rid) if r["result"] == "failure"]
+        await e.wait_for(lambda: len(failures()) == 2, 120)
+        assert {r["sha"] for r in failures()} == {pause["sha"]}
+        assert len({r["pipeline"] for r in failures()}) == 1
+        await service.stop(rid)
+        await e.wait(rid)
+
+
 async def test_onboard_refuses_leaky_or_unprotected_repos(tmp_home):
     async with forge_engine(tmp_home, forge_script()) as e:
         e.ci.set_settings(REPO, protected=True, pull_request_secrets=["sonar_token", "registry_password"])
