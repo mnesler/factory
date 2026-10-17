@@ -11,6 +11,7 @@ import hmac
 import json
 import os
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -94,7 +95,11 @@ def test_marker_search_finds_issues(forge):
     marker = f"<!-- factory:incident:{uuid.uuid4().hex[:8]} -->"
     assert f.search_marker(repo, marker) == []
     issue = f.create_issue(repo, "incident", f"{marker}\nboom", [])
-    assert [h.number for h in f.search_marker(repo, marker)] == [issue.number]
+    # Gitea's issue indexer is eventually consistent: a new issue becomes searchable within seconds.
+    deadline = time.monotonic() + 15
+    while not (hits := f.search_marker(repo, marker)) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert [h.number for h in hits] == [issue.number]
 
 
 def test_webhook_verification(forge):
@@ -105,3 +110,13 @@ def test_webhook_verification(forge):
     event = f.verify_webhook(good, body)
     assert not isinstance(event, Rejected) and event.repo == repo and event.delivery_id == "d1"
     assert isinstance(f.verify_webhook({**good, "X-Gitea-Signature": "bad"}, body), Rejected)
+
+
+def test_files_pr_reopened_with_new_content_updates_its_branch(forge):
+    f, repo = forge
+    branch = f"onboard-{uuid.uuid4().hex[:6]}"
+    pr = f.open_files_pr(repo, branch, "Onboard", "body", {"ci.yml": "v: 1\n", "keep.txt": "same\n"})
+    again = f.open_files_pr(repo, branch, "Onboard", "body", {"ci.yml": "v: 2\n", "keep.txt": "same\n"})
+    assert again.number == pr.number
+    assert f.get_file(repo, "ci.yml", ref=branch) == "v: 2\n"
+    assert f.get_file(repo, "keep.txt", ref=branch) == "same\n"

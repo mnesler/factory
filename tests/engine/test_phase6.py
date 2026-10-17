@@ -48,7 +48,7 @@ async def test_trivy_finding_returns_to_implement_and_a_bump_passes(tmp_home):
 
 
 async def test_sonar_quality_gate_failure_returns_with_conditions(tmp_home):
-    await run_with_ci_failure(tmp_home, "sonarqube",
+    await run_with_ci_failure(tmp_home, "sonar-scan",
                               "QUALITY GATE STATUS: FAILED - new_coverage < 80 (was 12.5)", "new_coverage < 80")
 
 
