@@ -408,3 +408,28 @@ async def test_ci_failure_after_the_base_moved_merges_the_base_first(tmp_home):
         assert outcomes[1][0] == "Merge" and outcomes[1][1]["merge.result"] == "conflict"
         assert seen == [True]
         assert e.forge.get_pr(REPO, e.c.storage.forge_runs.get(rid)["pr_number"]).merged
+
+
+async def test_ci_failure_on_an_unchanged_sha_is_not_waited_for_again(tmp_home):
+    # Implement changes nothing after a CI failure, so the same SHA is pushed again: CI starts no build, and the
+    # reconciler's repeat of the result is deduplicated. AwaitCI reuses the recorded failure (a ci_repeat).
+    def impl(step, m, i, script):
+        if script.visit("Implement") == 1 and step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with forge_engine(tmp_home, forge_script(Implement=impl), {"ci": {"timeout": "10m"}}) as e:
+        e.ci.set_default("running")
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        sha = (await waiting_ci(e, rid))["sha"]
+        e.ci.script(sha, ["failure"], ["sonar-scan"], {"sonar-scan": "QUALITY GATE STATUS: FAILED"})
+        await e.wait_for(lambda: len([ev for ev in e.events(rid, "node_outcome") if ev["node_id"] == "AwaitCI"]) >= 2,
+                         60)
+        results = [ev["payload"]["outcome"]["context_updates"] for ev in e.events(rid, "node_outcome")
+                   if ev["node_id"] == "AwaitCI"]
+        assert [(r["ci.result"], r["ci.sha"]) for r in results[:2]] == [("failure", sha), ("failure", sha)]
+        signals = [w["signal"] for w in e.c.storage.watchdog.list(rid)]
+        assert "ci_repeat" in signals and "ci_infra" not in signals
+        await service.stop(rid)
+        await e.wait(rid)

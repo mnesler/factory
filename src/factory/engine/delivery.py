@@ -168,6 +168,18 @@ async def record_ci(run_id: str, sha: str, build: Any, result: str, failures: li
                                                    "result": result, "failures": failures}, step_key())
 
 
+@DBOS.step()
+async def recorded_ci(run_id: str, sha: str) -> dict[str, Any] | None:
+    """The finished build a previous AwaitCI visit already recorded for `sha`, if any."""
+
+    def go() -> dict[str, Any] | None:
+        done = [r for r in c().storage.ci_results.list(run_id=run_id, sha=sha)
+                if r["result"] in ("success", "failure") and str(r["pipeline"]).isdigit()]
+        return {"kind": "ci_result", "state": done[-1]["result"], "build": done[-1]["pipeline"]} if done else None
+
+    return await blocking(go)
+
+
 def ci_fingerprint(failures: list[dict[str, Any]]) -> str:
     parts = sorted(f"{f['step']}:{normalize_error(f.get('log', ''))}" for f in failures)
     return short_hash("\n".join(parts))
@@ -184,12 +196,18 @@ async def execute_await_ci(run_id: str, node: Node, state: dict[str, Any], count
     deadline = await clock() + parse_duration(cont.config.ci.timeout)
     build: int | None = None
     infra_failures = 0
+    # A pushed SHA CI already finished (Implement changed nothing) gets no new build, and the reconciler's
+    # repeat of its result is deduplicated: reuse the recorded result instead of waiting for one.
+    prior = await recorded_ci(run_id, sha)
     while True:
-        await set_waiting(run_id, {"kind": "ci", "workflow_id": DBOS.workflow_id, "sha": sha, "build": build,
-                                   "repo": repo, "node_id": node.id})
-        msg = await wait_inbox(run_id, "ci_result", deadline=deadline, sha=sha, build=build,
-                               states=["success", "failure", "error", "blocked"])
-        await set_waiting(run_id, None)
+        if prior:
+            msg, prior = prior, None
+        else:
+            await set_waiting(run_id, {"kind": "ci", "workflow_id": DBOS.workflow_id, "sha": sha, "build": build,
+                                       "repo": repo, "node_id": node.id})
+            msg = await wait_inbox(run_id, "ci_result", deadline=deadline, sha=sha, build=build,
+                                   states=["success", "failure", "error", "blocked"])
+            await set_waiting(run_id, None)
         if msg.get("kind") == "control":
             raise Stop(msg.get("payload", {}).get("message", "stopped"))
         result = "error" if msg.get("kind") == "timeout" else msg["state"]
