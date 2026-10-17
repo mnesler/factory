@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 ISSUE_TEMPLATE = """---
 name: Factory task
 about: A spec Factory can implement. Add the factory/ready label to queue it.
@@ -123,7 +125,7 @@ steps:
       SONAR_HOST_URL: http://sonarqube:9000
       SONAR_TOKEN: {{from_secret: sonar_token}}
     commands:
-      - sonar-scanner -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
+      - sonar-scanner -Dsonar.qualitygate.timeout=300 || {{ python3 .factory/sonar-report.py; exit 1; }}
   - name: trivy-fs
     image: aquasec/trivy:latest
     commands:
@@ -152,7 +154,7 @@ steps:
       SONAR_HOST_URL: http://sonarqube:9000
       SONAR_TOKEN: {{from_secret: sonar_token}}
     commands:
-      - sonar-scanner -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
+      - sonar-scanner -Dsonar.qualitygate.timeout=300 || {{ python3 .factory/sonar-report.py; exit 1; }}
   - name: trivy-fs
     image: aquasec/trivy:latest
     commands:
@@ -260,6 +262,9 @@ def gitignore_with(existing: str | None, lang: str) -> str | None:
     return (head + "\n\n" if head else "") + "# Added by `factory onboard`\n" + "\n".join(missing) + "\n"
 
 
+# Run after a failed scan: prints why the quality gate failed (conditions, issues, hotspots, uncovered files).
+SONAR_REPORT = (Path(__file__).resolve().parent.parent / "templates" / "sonar_report.py").read_text()
+
 def onboarding_files(repo: str, has_verify: bool, has_pyproject: bool, has_go: bool,
                      has_package_json: bool, gitignore: str | None = None) -> dict[str, str]:
     lang = detect_language(has_pyproject, has_go, has_package_json)
@@ -269,6 +274,7 @@ def onboarding_files(repo: str, has_verify: bool, has_pyproject: bool, has_go: b
         "trivy.yaml": TRIVY,
         "sonar-project.properties": sonar_properties(repo, lang),
         ".factory/update-deploy-repo.sh": UPDATE_DEPLOY_REPO,
+        ".factory/sonar-report.py": SONAR_REPORT,
     }
     if not has_verify:
         files[".factory/verify.toml"] = VERIFY[lang]

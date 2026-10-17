@@ -18,7 +18,8 @@ from factory.domain.globs import matches_any
 
 VERIFY_TOML = ".factory/verify.toml"
 # Locked whether or not they exist at the base: pipeline definitions, and the guidance agents are given.
-PIPELINE_FILES = (".drone.yml", "trivy.yaml", "sonar-project.properties", ".factory/notes.md")
+PIPELINE_FILES = (".drone.yml", "trivy.yaml", "sonar-project.properties", ".factory/sonar-report.py",
+                  ".factory/notes.md")
 STATUS_RANK = {"pass": 2, "skip": 1, "fail": 0}
 
 

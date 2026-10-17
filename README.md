@@ -139,8 +139,10 @@ then reports `"forge": "gitea"`.
    url = "http://drone.localhost"
    ```
 4. **Drone.** Activate the repo, mark it **Protected** (Drone then runs only pipelines carrying a valid
-   signature; anything else waits for a person's approval) and add a `sonar_token` secret (a SonarQube
-   analysis token) available to pull requests.
+   signature; anything else waits for a person's approval) and add a `sonar_token` secret available to pull
+   requests: a user token for a SonarQube user with *Execute Analysis* and *Browse* on the project. (An
+   analysis token can scan but cannot read security hotspots, which `.factory/sonar-report.py` prints when
+   the quality gate fails, so the agent learns what to fix.)
 5. `factory onboard acme/api` creates the labels, the webhook and branch protection, and opens a PR adding
    the issue template, `.drone.yml`, `trivy.yaml`, Sonar settings and `.factory/verify.toml`. It refuses a
    repo whose deploy secrets reach `pull_request` builds or that is not Protected in Drone. The pipeline it
