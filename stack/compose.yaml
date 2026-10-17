@@ -24,7 +24,7 @@ services:
     networks:
       default:
         # Containers (Drone's OAuth token exchange, CI steps) reach the *.localhost names through Traefik too.
-        aliases: [gitea.localhost, drone.localhost, sonar.localhost, registry.localhost]
+        aliases: [gitea.localhost, drone.localhost, sonar.localhost, registry.localhost, factory.localhost]
 
   postgres:
     image: postgres:16

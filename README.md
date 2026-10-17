@@ -111,12 +111,40 @@ restart the daemon and open http://localhost:6006.
 
 ## Forge mode
 
-1. `factory stack up` (see `stack/env.example`), create a `factory-bot` user and token in Gitea, and set
-   the credentials above.
-2. `factory onboard acme/api` creates the labels, the webhook and branch protection, and opens a PR adding
+Forge mode is configuration, not a UI switch: the daemon turns it on when `[forge]` is set, and `/api/health`
+then reports `"forge": "gitea"`.
+
+1. **Stack.** Copy `stack/env.example` to `stack/.env` (git-ignored) and `factory stack up`. Drone logs in
+   through Gitea, so register Drone as an OAuth2 application in Gitea (redirect
+   `http://drone.localhost/login`) and put its client ID and secret in `stack/.env`. The UIs are
+   `http://gitea.localhost`, `http://drone.localhost` and `http://sonar.localhost`; containers reach the same
+   names through Traefik's network aliases, and the daemon reaches them over loopback.
+2. **Bot and secrets.** Create a `factory-bot` user in Gitea with an API token and make it an admin
+   collaborator on each repo (onboarding installs webhooks and branch protection). Export, for the daemon only:
+   `FACTORY_GITEA_TOKEN` (the bot's token), `FACTORY_GITEA_WEBHOOK_SECRET` (any random string) and
+   `FACTORY_DRONE_TOKEN` (from your Drone account page).
+3. **Config**, then restart the daemon:
+
+   ```toml
+   [daemon]
+   public_url = "http://factory.localhost"   # PR links, and where Gitea sends webhooks
+
+   [forge]
+   backend = "gitea"
+   url = "http://gitea.localhost"
+   repos = ["acme/api"]
+
+   [ci]
+   backend = "drone"
+   url = "http://drone.localhost"
+   ```
+4. **Drone.** Activate the repo, mark it **Protected** (a build whose `.drone.yml` changed waits for a
+   person's approval) and add a `sonar_token` secret (a SonarQube analysis token) available to pull requests.
+5. `factory onboard acme/api` creates the labels, the webhook and branch protection, and opens a PR adding
    the issue template, `.drone.yml`, `trivy.yaml`, Sonar settings and `.factory/verify.toml`. It refuses a
-   repo whose deploy secrets reach `pull_request` builds or that is not Protected in Drone.
-3. Write an issue with `## Acceptance criteria` (`- [ ] AC1: ...`) and add `factory/ready`.
+   repo whose deploy secrets reach `pull_request` builds or that is not Protected in Drone. Running it again
+   brings the onboarding PR up to date. Approve its blocked build in Drone, then merge it.
+6. Write an issue with `## Acceptance criteria` (`- [ ] AC1: ...`) and add `factory/ready`.
 
 Deploy repos (`<app>-deploy`, branches `main`/`staging`/`prod`) start from
 `src/factory/templates/deploy/`: deploy, smoke check and one-line promotion PRs are Drone pipelines;

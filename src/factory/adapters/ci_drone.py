@@ -5,8 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-import httpx
-
+from factory.adapters import http
 from factory.ports.ci import Build, RepoSettings
 
 
@@ -16,8 +15,8 @@ class DroneCI:
     def __init__(self, url: str, token: str | None = None):
         self.url = url.rstrip("/")
         token = token or os.environ.get("FACTORY_DRONE_TOKEN", "")
-        self.http = httpx.Client(base_url=f"{self.url}/api", timeout=30,
-                                 headers={"Authorization": f"Bearer {token}"} if token else {})
+        self.http = http.client(base_url=f"{self.url}/api", timeout=30,
+                                headers={"Authorization": f"Bearer {token}"} if token else {})
 
     def _get(self, path: str, **params: Any) -> Any:
         r = self.http.get(path, params=params or None)

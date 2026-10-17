@@ -99,7 +99,7 @@ steps:
     commands:
 {cmds}
     failure: fail
-  - name: sonarqube
+  - name: sonar-scan
     image: sonarsource/sonar-scanner-cli:latest
     environment:
       SONAR_HOST_URL: http://sonarqube:9000
@@ -125,7 +125,7 @@ steps:
     image: {image}
     commands:
 {cmds}
-  - name: sonarqube
+  - name: sonar-scan
     image: sonarsource/sonar-scanner-cli:latest
     environment:
       SONAR_HOST_URL: http://sonarqube:9000
@@ -141,7 +141,7 @@ steps:
     settings:
       registry: registry.localhost
       repo: registry.localhost/{app}
-      tags: [${{DRONE_COMMIT_SHA}}]
+      tags: ["${{DRONE_COMMIT_SHA}}"]
       username: {{from_secret: registry_username}}
       password: {{from_secret: registry_password}}
   - name: trivy-image
@@ -174,6 +174,8 @@ sonar.projectName={repo}
 sonar.sources=.
 sonar.exclusions=**/tests/**,**/*_test.go,**/node_modules/**,build/**
 sonar.qualitygate.wait=true
+# The scanner runs as a non-root user; Drone's checkout (/drone/src) is root-owned.
+sonar.working.directory=/tmp/.scannerwork
 """
 
 

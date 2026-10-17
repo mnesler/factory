@@ -10,17 +10,19 @@ import json
 import os
 import re
 import subprocess
+import time
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
-import httpx
-
+from factory.adapters import http
 from factory.ports.forge import PR, Comment, Event, Issue, MergeOutcome, Rejected, Status
 
 
 class GiteaError(RuntimeError):
     pass
 
+
+MERGEABLE_WAIT = 10.0  # seconds to let Gitea finish its mergeability check after a push
 
 class GiteaForge:
     name = "gitea"
@@ -32,8 +34,8 @@ class GiteaForge:
         self.bot_user = bot_user
         self.token = token or os.environ.get("FACTORY_GITEA_TOKEN", "")
         self.secret = secret or os.environ.get("FACTORY_GITEA_WEBHOOK_SECRET", "")
-        self.http = httpx.Client(base_url=f"{self.url}/api/v1", timeout=30,
-                                 headers={"Authorization": f"token {self.token}"} if self.token else {})
+        self.http = http.client(base_url=f"{self.url}/api/v1", timeout=30,
+                                headers={"Authorization": f"token {self.token}"} if self.token else {})
         self._label_ids: dict[str, dict[str, int]] = {}
 
     # ---------------------------------------------------------------- HTTP
@@ -190,6 +192,11 @@ class GiteaForge:
 
     def merge_pr(self, repo: str, pr: int, sha: str, style: str, message: str = "") -> MergeOutcome:
         cur = self.get_pr(repo, pr)
+        # Gitea computes `mergeable` in the background after a push and reports false until it has; give it a moment.
+        deadline = time.monotonic() + MERGEABLE_WAIT
+        while cur.head_sha == sha and not cur.merged and not cur.mergeable and time.monotonic() < deadline:
+            time.sleep(0.5)
+            cur = self.get_pr(repo, pr)
         if cur.merged:
             return MergeOutcome("already_merged")
         if cur.head_sha != sha or not cur.mergeable:
@@ -214,6 +221,8 @@ class GiteaForge:
         return (r or {}).get("permission", "none")
 
     def search_marker(self, repo: str, marker: str) -> list[Issue | Comment]:
+        """Issues whose body carries `marker`. Gitea indexes issues asynchronously, so one created moments ago may
+        not be found yet; callers check Factory's own tables first and use this as the fallback."""
         found: list[Issue | Comment] = []
         for i in self._pages(f"{self._split(repo)}/issues", state="all", type="issues", q=marker):
             if marker in (i.get("body") or ""):
@@ -255,15 +264,20 @@ class GiteaForge:
         return base64.b64decode(r["content"]).decode() if r and r.get("content") is not None else None
 
     def open_files_pr(self, repo: str, branch: str, title: str, body: str, files: dict[str, str]) -> PR:
+        """Open a PR adding `files`; if the branch already exists, bring its copies up to date instead."""
         base = self.default_branch(repo)
+        exists = self.branch_sha(repo, branch) is not None
+        ref = branch if exists else base
         changes = []
         for path, content in files.items():
             existing = self._req("GET", f"{self._split(repo)}/contents/{quote(path)}", ok404=True,
-                                 params={"ref": base})
-            changes.append({"operation": "update" if existing else "create", "path": path,
-                            "content": base64.b64encode(content.encode()).decode(),
+                                 params={"ref": ref})
+            encoded = base64.b64encode(content.encode()).decode()
+            if existing and existing.get("content", "").replace("\n", "") == encoded:
+                continue
+            changes.append({"operation": "update" if existing else "create", "path": path, "content": encoded,
                             **({"sha": existing["sha"]} if existing else {})})
-        if self.branch_sha(repo, branch) is None:
-            self._req("POST", f"{self._split(repo)}/contents", json={
-                "branch": base, "new_branch": branch, "message": title, "files": changes})
+        if changes:
+            target = {"branch": branch} if exists else {"branch": base, "new_branch": branch}
+            self._req("POST", f"{self._split(repo)}/contents", json={**target, "message": title, "files": changes})
         return self.ensure_pr(repo, branch, base, title, body, draft=False)
