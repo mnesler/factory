@@ -1,0 +1,37 @@
+"""Per-stage models: each codergen node runs on its stage's model (spec Section 10)."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from factory.engine import service
+from factory.testing import make_python_repo
+from tests.engine.harness import Engine
+from tests.engine.scripts import Script
+
+
+@pytest.mark.asyncio
+async def test_each_codergen_stage_runs_on_its_own_model(tmp_home, tmp_path):
+    seen: dict[str, set[str]] = {}
+    script = Script()
+
+    def recording(role, messages, info):
+        text = "\n".join(str(getattr(m, "instructions", "") or "") for m in messages)
+        if (node := re.search(r"^Node: (\S+)", text, re.M)) and (model := re.search(r"^Model: (\S+)", text, re.M)):
+            seen.setdefault(node[1], set()).add(model[1])
+        return script(role, messages, info)
+
+    repo = make_python_repo(tmp_path / "repo")
+    async with Engine(tmp_home, recording) as e:
+        rid = await e.start(repo=str(repo), models={"plan": "x/planner", "codergen": "x/coder"})
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert seen == {"Plan": {"x/planner"}, "AuthorAcceptance": {"x/coder"}, "Implement": {"x/coder"}}
+        detail = await service.get_run(rid)
+        by_stage = {m["id"]: m for m in detail["models"]}
+        assert by_stage["plan"]["model"] == "x/planner" and by_stage["plan"]["overridden"]
+        assert by_stage["implement"]["model"] == "x/coder" and by_stage["implement"]["overridden"]
+        assert not by_stage["review"]["overridden"]
+        with pytest.raises(service.ServiceError, match="unknown model stage"):
+            await e.start(repo=str(repo), models={"planner": "x/y"})

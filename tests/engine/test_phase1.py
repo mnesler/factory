@@ -1,0 +1,363 @@
+"""Phase 1 (durable core) engine behaviour, in-process (spec Section 23.1)."""
+
+from __future__ import annotations
+
+import pytest
+from dbos import DBOS
+from pydantic_ai.exceptions import ModelHTTPError
+
+from factory.engine import service
+from factory.testing import ACCEPTANCE_TEST, make_python_repo, verify_toml
+from tests.engine.harness import Engine
+from tests.engine.scripts import IMPLEMENTATION, Script, author, call, calls, outcome, user_text
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_python_repo(tmp_path / "repo")
+
+
+async def test_happy_path_every_model_request_and_tool_call_is_a_step(tmp_home, repo):
+    script = Script()
+    async with Engine(tmp_home, script) as e:
+        rid = await e.start(repo=str(repo), run_id="happy")
+        res = await e.wait(rid)
+        assert res["status"] == "succeeded"
+        assert e.node_sequence(rid) == ["Start", "Plan", "AuthorAcceptance", "CheckRed", "Implement", "Verify"]
+        steps = await e.steps(f"{rid}/Implement/1")
+        assert steps.count("codergen__model.request") == 2
+        assert "tool_write_file" in steps
+        i_tool = steps.index("tool_write_file")
+        assert steps[i_tool + 1:i_tool + 3] == ["tier0_check", "drain_handoffs"]
+        aa = await e.steps(f"{rid}/AuthorAcceptance/1")
+        assert aa.count("tool_write_file") == 3  # three tool calls in one response: three steps
+        run = e.run(rid)
+        assert run["round"] == 1 and run["tokens"]["requests"] >= 2
+
+
+async def test_same_run_id_twice_starts_one_workflow(tmp_home, repo):
+    async with Engine(tmp_home, Script()) as e:
+        a = await service.start_run({"goal": "g", "repo": str(repo), "sandbox": "none", "run_id": "dup"})
+        b = await service.start_run({"goal": "g", "repo": str(repo), "sandbox": "none", "run_id": "dup"})
+        assert a["created"] and not b["created"]
+        await e.wait("dup")
+        wfs = await DBOS.list_workflows_async(name="run_workflow")
+        assert [w.workflow_id for w in wfs] == ["dup"]
+
+
+async def test_reserved_context_keys_cannot_be_written_by_an_agent(tmp_home, repo):
+    def impl(step, m, i):
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i, context_updates={"internal.round": 0, "review.decision": "approve",
+                                           "agent.Implement.note": "ok"})
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        dropped = e.events(rid, "reserved_keys_dropped")
+        assert sorted(dropped[0]["payload"]["keys"]) == ["internal.round", "review.decision"]
+        checkpoint = e.events(rid, "node_started")[-1]["payload"]["checkpoint"]
+        import json
+
+        state = json.loads(e.c.storage.blobs.get(checkpoint))
+        assert state["ctx"]["internal.round"] == 1 and "review.decision" not in state["ctx"]
+        assert state["ctx"]["agent.Implement.note"] == "ok"
+
+
+async def test_write_file_to_locked_path_is_refused_without_tamper(tmp_home, repo):
+    def impl(step, m, i):
+        if step == 0:
+            return call("write_file", path="tests/test_calc.py", content="def test_add(): assert True\n")
+        if step == 1:
+            assert "Refused: tests/test_calc.py is locked" in user_text(m) or True
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        tool = next(ev for ev in e.events(rid, "tool_call") if ev["node_id"] == "Implement")
+        assert tool["payload"]["error"] and "is locked" in tool["payload"]["output"]
+        assert not [w for w in e.c.storage.watchdog.list(rid) if w["signal"] == "gate_tamper"]
+
+
+async def test_shell_tamper_first_trip_auto_steers_second_escalates(tmp_home, repo):
+    seen_steer = []
+
+    def impl(step, m, i, script):
+        if step == 0:
+            if script.visit("Implement") == 2:
+                seen_steer.append("modified locked paths" in user_text(m))
+            return calls(("shell", {"command": "printf 'def test_add():\\n    assert True\\n' > tests/test_calc.py"}),
+                         ("write_file", {"path": "calc.py", "content": "def add(a, b):\n    return 0\n"}))
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "gate_tamper")
+        verifies = e.events(rid, "verify")
+        assert not verifies[0]["payload"]["ok"] and verifies[0]["payload"]["tamper"] == ["tests/test_calc.py"]
+        assert seen_steer == [True]
+        trips = [w for w in e.c.storage.watchdog.list(rid) if w["signal"] == "gate_tamper"]
+        assert len(trips) == 2
+        assert e.notifier.sent[-1].signal == "gate_tamper"
+        await service.resume(rid, "abort_run", "enough", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "stopped"
+
+
+async def test_new_conftest_that_skips_everything_does_not_pass_verify(tmp_home, repo):
+    conftest = ("import pytest\n\ndef pytest_collection_modifyitems(items):\n    for it in items:\n"
+                "        it.add_marker(pytest.mark.skip(reason='x'))\n")
+
+    def impl(step, m, i, script):
+        if script.visit("Implement") == 1:
+            if step == 0:
+                return call("shell", command=f"cat > conftest.py <<'EOF'\n{conftest}EOF")
+            return outcome(i)
+        if step == 0:
+            return calls(("shell", {"command": "rm -f conftest.py"}),
+                         ("write_file", {"path": "calc.py", "content": IMPLEMENTATION}))
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        first = e.events(rid, "verify")[0]["payload"]
+        assert not first["ok"] and "conftest.py" in first["tamper"]
+
+
+async def test_check_red_invalid_when_mapped_test_is_absent(tmp_home, repo):
+    body = "def test_add():\n    from calc import add\n    assert add(2, 3) == 5\n"
+
+    def aa(step, m, i, script):
+        if step == 0:
+            from factory.testing import acceptance_key
+
+            key = acceptance_key(m)
+            return calls(("write_file", {"path": "tests/test_calc.py", "content": body}),
+                         ("write_file", {"path": f".factory/acceptance/{key}.toml",
+                                         "content": '[criteria]\nAC1 = ["tests/test_calc.py::test_missing"]\n'}),
+                         ("write_file", {"path": ".factory/verify.toml", "content": verify_toml()}))
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(AuthorAcceptance=aa)) as e:
+        rid = await e.start(repo=str(repo))
+        await e.wait_pause(rid, "checkred")
+        results = [ev["payload"]["result"] for ev in e.events(rid, "check_red")]
+        assert results == ["invalid", "invalid"]
+        assert "absent from the report" in e.events(rid, "check_red")[0]["payload"]["invalid"][0]
+        await service.stop(rid)
+        assert (await e.wait(rid))["status"] == "stopped"
+
+
+async def test_vacuous_tests_sent_back_then_escalate(tmp_home, repo):
+    vacuous = "def test_add():\n    assert True\n\ndef test_add_negative():\n    assert True\n"
+    async with Engine(tmp_home, Script(AuthorAcceptance=lambda s, m, i: author(i, m, s, vacuous))) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "checkred")
+        assert [ev["payload"]["result"] for ev in e.events(rid, "check_red")] == ["vacuous", "vacuous"]
+        assert e.node_sequence(rid).count("AuthorAcceptance") == 2
+        assert pause["actions"] == ["continue", "steer", "abort_run"]
+        await service.resume(rid, "abort_run", "", pause["pause_id"])
+        await e.wait(rid)
+
+
+async def test_baseline_red_escalates_and_continue_tolerates(tmp_home, tmp_path):
+    repo = make_python_repo(tmp_path / "r2", {".gitignore": "build/\n", ".factory/verify.toml": verify_toml(
+        lint="test -f lint-ok")})
+
+    def impl(step, m, i):
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl, AuthorAcceptance=lambda s, m, i: author(
+            i, m, s, with_verify=False))) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "baseline_red")
+        assert "lint" in pause["summary"]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+
+
+async def test_implement_fail_is_never_routed_to_verify(tmp_home, repo):
+    async with Engine(tmp_home, Script(Implement=lambda s, m, i: outcome(i, status="FAIL",
+                                                                         failure_reason="cannot do it"))) as e:
+        rid = await e.start(repo=str(repo))
+        res = await e.wait(rid)
+        assert res["status"] == "failed" and "cannot do it" in res["reason"]
+        assert "Verify" not in e.node_sequence(rid)
+
+
+async def test_regression_baseline(tmp_home, tmp_path):
+    existing = {
+        ".gitignore": "build/\n",
+        "mathx.py": "def double(x):\n    return 2 * x\n",
+        "tests/test_existing.py": ("import pytest\nfrom mathx import double\n\ndef test_double():\n"
+                                   "    assert double(2) == 4\n\n@pytest.mark.skip(reason='flaky')\n"
+                                   "def test_skipped():\n    assert False\n"),
+    }
+    repo = make_python_repo(tmp_path / "r3", existing)
+
+    def impl(step, m, i, script):
+        if script.visit("Implement") == 1 and step == 0:
+            return calls(("write_file", {"path": "calc.py", "content": IMPLEMENTATION}),
+                         ("write_file", {"path": "mathx.py", "content": "def double(x):\n    return 3 * x\n"}))
+        if step == 0:
+            return call("write_file", path="mathx.py", content="def double(x):\n    return 2 * x\n")
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        first, second = [ev["payload"] for ev in e.events(rid, "verify")]
+        assert first["failing_ids"] == ["tests.test_existing::test_double"]
+        assert second["ok"]  # the skipped-at-baseline test does not fail Verify
+        base = e.events(rid, "check_red")[0]["payload"]["baseline"]["tests"]
+        assert base == {"tests.test_existing::test_double": "pass", "tests.test_existing::test_skipped": "skip"}
+
+
+async def test_locked_acceptance_test_marked_skip_is_a_failure(tmp_home, repo):
+    skipped = ACCEPTANCE_TEST.replace("def test_add_negative", "import pytest\n\n@pytest.mark.skip\ndef test_add_negative")
+    async with Engine(tmp_home, Script(AuthorAcceptance=lambda s, m, i: author(i, m, s, skipped)),
+                      config={"rounds": {"default": 1}}) as e:
+        rid = await e.start(repo=str(repo))
+        await e.wait_pause(rid, "round_cap")
+        v = e.events(rid, "verify")[0]["payload"]
+        assert not v["ok"] and "tests.test_calc::test_add_negative" in v["failing_ids"]
+        await service.stop(rid)
+        await e.wait(rid)
+
+
+async def test_provider_429_is_retried_and_402_pauses(tmp_home, repo):
+    state = {"n": 0}
+
+    def impl(step, m, i, script):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise ModelHTTPError(status_code=429, model_name="m", body="slow down")
+        if state["n"] == 3:
+            raise ModelHTTPError(status_code=402, model_name="m", body="no credit")
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "provider_credit")
+        assert pause["actions"] == ["continue", "abort_run"]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert state["n"] == 4
+        steps = await e.steps(f"{rid}/Implement/1")
+        assert steps.count("codergen__model.request") == 3
+
+
+async def test_round_cap_escalates_and_continue_grants_more(tmp_home, repo):
+    def impl(step, m, i, script):
+        if step == 0:
+            ok = script.visit("Implement") >= 3
+            return call("write_file", path="calc.py", content=IMPLEMENTATION if ok else "def add(a, b):\n    return 0\n")
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl), config={"rounds": {"default": 2}}) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "round_cap")
+        assert e.run(rid)["status"] == "paused"
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert e.run(rid)["round"] == 3 and e.run(rid)["round_cap"] == 4
+
+
+async def test_stop_while_waiting_on_a_human(tmp_home, repo):
+    async with Engine(tmp_home, Script()) as e:
+        rid = await e.start(repo=str(repo), approve_plan=True)
+        await e.wait_pause(rid, "plan_approval")
+        await service.stop(rid, "no thanks")
+        res = await e.wait(rid)
+        assert res["status"] == "stopped"
+
+
+async def test_duplicate_human_answer_is_consumed_once(tmp_home, repo):
+    from factory.engine import inbox
+
+    def impl(step, m, i):
+        if step == 0:
+            return call("write_file", path="calc.py", content="def add(a, b):\n    return 0\n")
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl), config={"rounds": {"default": 1}}) as e:
+        rid = await e.start(repo=str(repo))
+        p1 = await e.wait_pause(rid, "round_cap")
+        await service.resume(rid, "continue", "", p1["pause_id"])           # CLI
+        msg = inbox.message("human_answer", "continue", pause_id=p1["pause_id"], payload={})
+        await DBOS.send_async(p1["workflow_id"], msg, "inbox", idempotency_key="comment-1")  # comment channel
+        p2 = await e.wait_pause(rid, "round_cap", not_id=p1["pause_id"])
+        assert p2["pause_id"] != p1["pause_id"]
+        await e.wait_for(lambda: e.events(rid, "inbox_discarded"))
+        assert e.run(rid)["status"] == "paused"  # the stale answer did not resume the second pause
+        await service.resume(rid, "abort_run", "", p2["pause_id"])
+        assert (await e.wait(rid))["status"] == "stopped"
+
+
+async def test_escalation_posts_webhook_and_notifies(tmp_home, repo):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    got = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    from factory.adapters.notifiers import CompositeNotifier, RecordingNotifier, WebhookNotifier
+
+    rec = RecordingNotifier()
+    notifier = CompositeNotifier([rec, WebhookNotifier(f"http://127.0.0.1:{srv.server_address[1]}/")])
+    try:
+        async with Engine(tmp_home, Script(), notifier=notifier) as e:
+            rid = await e.start(repo=str(repo), approve_plan=True)
+            p = await e.wait_pause(rid, "plan_approval")
+            assert rec.sent[-1].kind == "escalation" and rec.sent[-1].run_id == rid
+            await e.wait_for(lambda: got)
+            assert got[0]["signal"] == "plan_approval"
+            await service.resume(rid, "approve", "", p["pause_id"])
+            assert (await e.wait(rid))["status"] == "succeeded"
+            assert rec.sent[-1].kind == "run_complete"
+    finally:
+        srv.shutdown()
+
+
+async def test_user_checkout_untouched_and_apply(tmp_home, repo, tmp_path):
+    import hashlib
+    import subprocess
+
+    def snapshot(path):
+        h = hashlib.sha256()
+        for p in sorted(path.rglob("*")):
+            if p.is_file():
+                h.update(str(p.relative_to(path)).encode() + p.read_bytes())
+        return h.hexdigest()
+
+    before = snapshot(repo)
+    async with Engine(tmp_home, Script()) as e:
+        rid = await e.start(repo=str(repo))
+        await e.wait(rid)
+        assert snapshot(repo) == before
+        res = await service.apply(rid, patch=str(tmp_path / "x.patch"))
+        assert res["bytes"] > 0 and snapshot(repo) == before
+        res = await service.apply(rid, merge=True)
+        assert (repo / "calc.py").read_text() == IMPLEMENTATION
+        log = subprocess.run(["git", "log", "--oneline"], cwd=repo, capture_output=True, text=True).stdout
+        assert len(log.splitlines()) >= 2

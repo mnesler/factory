@@ -1,0 +1,238 @@
+"""Configuration: `$FACTORY_HOME/config.toml` (spec Section 20.2)."""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+def factory_home() -> Path:
+    return Path(os.environ.get("FACTORY_HOME", "~/.factory")).expanduser()
+
+
+def parse_duration(value: str | int | float) -> float:
+    """'60s', '60m', '24h', '1d', or a number of seconds."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?\s*", value)
+    if not m:
+        raise ValueError(f"invalid duration {value!r}")
+    n, unit = float(m.group(1)), m.group(2) or "s"
+    return n * {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+
+
+class StorageCfg(BaseModel):
+    backend: str = "sqlite"
+    url: str | None = None
+
+
+class DaemonCfg(BaseModel):
+    port: int = 8765
+    concurrency: int = 2
+    host: str = "127.0.0.1"
+    public_url: str = ""  # e.g. http://factory.localhost; defaults to http://127.0.0.1:<port>
+
+
+class SandboxCfg(BaseModel):
+    backend: str = "container"
+    image: str = "mcr.microsoft.com/devcontainers/base:ubuntu"
+    network: str | list[str] = "off"
+    clean_exclude: list[str] = Field(default_factory=lambda: ["node_modules", ".venv", "target"])
+    runtime: str = ""  # docker or podman; auto-detected when empty
+    proxy_image: str = "ubuntu/squid:latest"
+
+
+class ModelsCfg(BaseModel):
+    backend: str = "openrouter"
+    script: str = ""  # scripted backend: "module:function"
+    codergen: str = "anthropic/claude-opus-5.5"
+    # Per-stage codergen models (Plan, AuthorAcceptance, Implement); empty uses `codergen`.
+    plan: str = ""
+    author_acceptance: str = ""
+    implement: str = ""
+    tier1: str = "anthropic/claude-haiku-5.5"
+    tier2: str = "anthropic/claude-sonnet-5.5"
+    review: str = "anthropic/claude-sonnet-5.5"
+    triage: str = "anthropic/claude-sonnet-5.5"
+    postmortem: str = "anthropic/claude-sonnet-5.5"
+    retry_interval_seconds: float = 2.0
+
+    def slug(self, role: str) -> str:
+        return getattr(self, role) or self.codergen
+
+
+class JudgesCfg(BaseModel):
+    enabled: bool = True
+    threshold_tier1: float = 0.85
+    threshold_tier2: float = 0.70
+
+
+class WatchdogCfg(BaseModel):
+    loop_repeats: int = 3
+    error_cascade: dict[str, int] = Field(default_factory=lambda: {"count": 3, "of_last": 10})
+    stagnation_rounds: int = 20
+    no_progress_verifies: int = 3
+    cooldown_rounds: int = 10
+
+
+class CalibrationCfg(BaseModel):
+    min_verdicts: int = 20
+    target_precision: float = 0.8
+    observation_rounds: int = 15
+    observation_node_runs: int = 3
+
+
+class RoundsCfg(BaseModel):
+    simple: int = 3
+    default: int = 5
+    complex: int = 8
+
+
+class NotifyCfg(BaseModel):
+    backend: str = ""  # "recording" for tests; otherwise composite of the flags below
+    desktop: bool = True
+    webhook: str = ""
+
+
+class ReposCfg(BaseModel):
+    roots: list[str] = Field(default_factory=lambda: ["~"])
+    depth: int = 2
+    new_repo_dir: str = "~"
+
+
+class ForgeCfg(BaseModel):
+    backend: str = ""  # "gitea" or "fake"; empty = standalone only
+    url: str = "http://gitea.localhost"
+    repos: list[str] = Field(default_factory=list)
+    reconcile_interval: str = "60s"
+    draft_prefix: str = "WIP:"
+    bot_user: str = "factory-bot"
+    webhook_url: str = ""  # where Gitea should POST; default <public_url>/api/forge/gitea/webhook
+
+
+class CICfg(BaseModel):
+    backend: str = ""  # "drone" or "fake"
+    url: str = "http://drone.localhost"
+    timeout: str = "60m"
+    required_context: str = "continuous-integration/drone/pr"
+
+
+class DeliveryCfg(BaseModel):
+    merge: str = "auto"
+    merge_style: str = "squash"
+
+
+class ReleaseCfg(BaseModel):
+    staging: str = "auto"
+    apps: dict[str, str] = Field(default_factory=dict)  # app repo -> deploy repo
+
+
+class EnvironmentCfg(BaseModel):
+    target: str = "cloudrun"
+    project: str = ""
+    region: str = ""
+
+
+class ObservabilityCfg(BaseModel):
+    backend: str = ""  # "gcp", "docker" or "fake"
+    subscription: str = ""
+    poll_interval: str = "60s"
+
+
+class IncidentsCfg(BaseModel):
+    auto_queue: list[str] = Field(default_factory=list)
+    max_new_per_hour: int = 5
+    resolve_after: str = "24h"
+
+
+class PostmortemCfg(BaseModel):
+    enabled: bool = True
+    sweep_interval: str = "60s"
+    lookback: str = "24h"
+    triggers: list[str] = Field(default_factory=lambda: ["failed", "stopped", "costly", "escaped_defect"])
+    costly_verifies: int = 3
+    costly_tokens: int = 2_000_000
+
+
+class TelemetryCfg(BaseModel):
+    """OpenTelemetry export over OTLP/HTTP (Section 4.1). Headers come from OTEL_EXPORTER_OTLP_HEADERS."""
+
+    enabled: bool = False
+    endpoint: str = "http://localhost:4318"
+    service_name: str = "factory"
+    traces: bool = True
+    metrics: bool = True
+    logs: bool = True
+    include_content: bool = True  # prompts, completions and tool arguments on model spans
+    metric_interval: str = "30s"
+
+
+class UiCfg(BaseModel):
+    # Link template for "open in editor": {path} is the absolute path in the run's workspace, {line} the line
+    # (":{line}" is dropped when there is none). Empty picks VS Code: vscode://vscode-remote/wsl+<distro>{path}:{line}
+    # under WSL, vscode://file{path}:{line} elsewhere.
+    editor_url: str = ""
+
+
+class Config(BaseModel):
+    home: Path = Field(default_factory=factory_home)
+    storage: StorageCfg = Field(default_factory=StorageCfg)
+    daemon: DaemonCfg = Field(default_factory=DaemonCfg)
+    sandbox: SandboxCfg = Field(default_factory=SandboxCfg)
+    models: ModelsCfg = Field(default_factory=ModelsCfg)
+    judges: JudgesCfg = Field(default_factory=JudgesCfg)
+    watchdog: WatchdogCfg = Field(default_factory=WatchdogCfg)
+    calibration: CalibrationCfg = Field(default_factory=CalibrationCfg)
+    rounds: RoundsCfg = Field(default_factory=RoundsCfg)
+    notify: NotifyCfg = Field(default_factory=NotifyCfg)
+    repos: ReposCfg = Field(default_factory=ReposCfg)
+    forge: ForgeCfg = Field(default_factory=ForgeCfg)
+    ci: CICfg = Field(default_factory=CICfg)
+    delivery: DeliveryCfg = Field(default_factory=DeliveryCfg)
+    release: ReleaseCfg = Field(default_factory=ReleaseCfg)
+    environments: dict[str, EnvironmentCfg] = Field(default_factory=dict)
+    observability: ObservabilityCfg = Field(default_factory=ObservabilityCfg)
+    incidents: IncidentsCfg = Field(default_factory=IncidentsCfg)
+    postmortem: PostmortemCfg = Field(default_factory=PostmortemCfg)
+    telemetry: TelemetryCfg = Field(default_factory=TelemetryCfg)
+    ui: UiCfg = Field(default_factory=UiCfg)
+
+    @property
+    def forge_mode(self) -> bool:
+        return bool(self.forge.backend)
+
+    @property
+    def public_url(self) -> str:
+        return self.daemon.public_url or f"http://127.0.0.1:{self.daemon.port}"
+
+    def run_url(self, run_id: str) -> str:
+        from urllib.parse import quote
+
+        return f"{self.public_url}/runs/?id={quote(run_id, safe='')}"
+
+
+def load_config(home: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
+    home = (home or factory_home()).expanduser()
+    data: dict[str, Any] = {}
+    path = home / "config.toml"
+    if path.exists():
+        data = tomllib.loads(path.read_text())
+    if overrides:
+        data = deep_merge(data, overrides)
+    data["home"] = home
+    return Config.model_validate(data)
+
+
+def deep_merge(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    out = dict(a)
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out

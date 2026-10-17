@@ -1,0 +1,6 @@
+app: __APP__
+target: docker
+project: acme-prod
+region: us-central1
+url: http://__APP__-prod.localhost
+smoke: ["/"]

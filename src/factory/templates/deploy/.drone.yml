@@ -1,0 +1,41 @@
+# Deploy repo pipeline (spec Section 16.3). Runs on push to an environment branch:
+#   main -> dev, staging -> staging, prod -> prod.
+# Deploy credentials live only in Drone secrets; Factory never deploys anything.
+kind: pipeline
+type: docker
+name: deploy
+
+trigger:
+  event: [push]
+  branch: [main, staging, prod]
+
+steps:
+  - name: deploy
+    image: google/cloud-sdk:alpine
+    environment:
+      GOOGLE_CREDENTIALS: {from_secret: gcp_deploy_credentials}
+    volumes:
+      - name: docker
+        path: /var/run/docker.sock
+    commands:
+      - sh scripts/deploy.sh "$(sh scripts/env.sh $DRONE_BRANCH)"
+
+  - name: smoke
+    image: curlimages/curl:8.10.1
+    commands:
+      - sh scripts/smoke.sh "$(sh scripts/env.sh $DRONE_BRANCH)"
+
+  - name: promote
+    image: alpine/git:2.45.2
+    environment:
+      GITEA_URL: http://gitea:3000
+      GITEA_TOKEN: {from_secret: deploy_bot_token}
+      STAGING_AUTO_MERGE: "true"
+    commands:
+      - apk add --no-cache curl jq >/dev/null
+      - sh scripts/promote-next.sh "$DRONE_BRANCH"
+
+volumes:
+  - name: docker
+    host:
+      path: /var/run/docker.sock

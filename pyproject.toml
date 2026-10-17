@@ -1,0 +1,113 @@
+[project]
+name = "factory"
+version = "0.1.0"
+description = "A durable, self-steering software factory"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "dbos>=3.2.0",
+    "pydantic-ai-slim[dbos,openrouter]>=2.56.0",
+    "pydantic>=2.11",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sse-starlette>=2.1",
+    "typer>=0.12",
+    "httpx>=0.27",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "psycopg[binary]>=3.2",
+    "opentelemetry-sdk>=1.45",
+    "opentelemetry-exporter-otlp-proto-http>=1.45",
+    "opentelemetry-instrumentation-logging>=0.66b1",
+]
+
+[project.optional-dependencies]
+gcp = ["google-cloud-pubsub>=2.21", "google-cloud-logging>=3.10", "google-cloud-run>=0.10"]
+
+[project.scripts]
+factory = "factory.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
+    "import-linter>=2.1",
+    "ruff>=0.6",
+    "playwright>=1.64.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/factory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 300
+markers = [
+    "slow: crash and end-to-end tests that spawn daemons",
+    "container: needs a working container runtime",
+    "postgres: needs FACTORY_TEST_POSTGRES_URL",
+    "gitea: needs the local stack (FACTORY_TEST_GITEA_URL)",
+    "realmodel: needs OPENROUTER_API_KEY",
+]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "tests"]
+extend-exclude = ["web", "spikes", "src/factory/adapters/sql/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "B008",    # Typer and FastAPI declare options and dependencies as call defaults
+    "RUF001",  # deliberate unicode in UI strings (status glyphs)
+    "SIM108",
+    "E731",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E501"]
+
+[tool.importlinter]
+root_package = "factory"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Only bootstrap imports adapters"
+type = "forbidden"
+source_modules = [
+    "factory.domain",
+    "factory.engine",
+    "factory.daemon",
+    "factory.ports",
+    "factory.cli",
+    "factory.config",
+]
+forbidden_modules = ["factory.adapters"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Domain and engine never import drivers or external-service clients"
+type = "forbidden"
+source_modules = [
+    "factory.domain",
+    "factory.engine",
+    "factory.ports",
+]
+forbidden_modules = [
+    "sqlalchemy",
+    "alembic",
+    "psycopg",
+    "sqlite3",
+    "httpx",
+    "docker",
+    "google",
+    "fastapi",
+]
+allow_indirect_imports = true

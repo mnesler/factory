@@ -1,0 +1,11 @@
+# The Factory daemon listens on 127.0.0.1:8765 on the host; Traefik publishes it as factory.localhost.
+http:
+  routers:
+    factory:
+      rule: Host(`factory.localhost`)
+      service: factory
+  services:
+    factory:
+      loadBalancer:
+        servers:
+          - url: http://host.docker.internal:8765

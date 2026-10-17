@@ -1,0 +1,18 @@
+# Cloud Run service spec; deploy.sh fills in __SERVICE__, __IMAGE__ (by digest) and __GIT_SHA__.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: __SERVICE__
+  labels:
+    git-sha: __GIT_SHA__
+spec:
+  template:
+    metadata:
+      labels:
+        git-sha: __GIT_SHA__
+    spec:
+      containers:
+        - image: __IMAGE__
+          ports: [{containerPort: 8080}]
+          startupProbe:
+            httpGet: {path: /healthz}

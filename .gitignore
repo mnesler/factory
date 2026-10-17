@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+/dist/
+/build/
+web/node_modules/
+web/.next/
+web/out/
+src/factory/static/
+*.egg-info/
+*.tsbuildinfo
+stack/.env

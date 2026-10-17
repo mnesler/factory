@@ -1,0 +1,16 @@
+# Docker target (spec Section 16.6): routed by Traefik at <app>-<env>.localhost.
+services:
+  app:
+    image: ${IMAGE}
+    labels:
+      git-sha: ${GIT_SHA}
+      traefik.enable: "true"
+      traefik.http.routers.${SERVICE}.rule: Host(`${SERVICE}.localhost`)
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 10s
+      retries: 3
+    networks: [factory-stack_default]
+networks:
+  factory-stack_default:
+    external: true
