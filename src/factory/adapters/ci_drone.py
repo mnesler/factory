@@ -66,7 +66,7 @@ class DroneCI:
                     lines = self._get(f"/repos/{repo}/builds/{number}/logs/{stage['number']}/{step['number']}") or []
                     log = "".join(line.get("out", "") for line in lines)
                     if self.sonar and "QUALITY GATE STATUS: FAILED" in log:
-                        report = self.sonar.gate_report(repo.replace("/", "_"), b.get("after", ""))
+                        report = self.sonar.gate_report(repo.replace("/", "_"), b.get("after", ""), pull_request(b))
                         log = f"{report}\n\n{log}" if report else log  # first: long logs keep their head
                     out.append((step["name"], log))
         return out
@@ -83,3 +83,9 @@ class DroneCI:
         secrets = self._get(f"/repos/{repo}/secrets") or []
         return RepoSettings(protected=bool(info.get("protected")),
                             pull_request_secrets=sorted(s["name"] for s in secrets if s.get("pull_request")))
+
+
+def pull_request(build: dict[str, Any]) -> str | None:
+    """The PR number of a pull_request build (Gitea refs are refs/pull/<n>/head)."""
+    ref = build.get("ref", "")
+    return ref.split("/")[2] if build.get("event") == "pull_request" and ref.startswith("refs/pull/") else None
