@@ -210,7 +210,8 @@ def onboard(repo: str) -> dict[str, Any]:
     files = onboarding_files(repo, forge.get_file(repo, ".factory/verify.toml") is not None,
                              forge.get_file(repo, "pyproject.toml") is not None,
                              forge.get_file(repo, "go.mod") is not None,
-                             forge.get_file(repo, "package.json") is not None)
+                             forge.get_file(repo, "package.json") is not None,
+                             forge.get_file(repo, ".gitignore"))
     if cont.ci is not None and (hmac := cont.ci.sign(repo, files[".drone.yml"])):
         # Protected repos only run signed pipelines without approval; a later edit invalidates the signature.
         files[".drone.yml"] = signed_pipeline(files[".drone.yml"], hmac)

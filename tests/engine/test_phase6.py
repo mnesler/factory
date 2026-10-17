@@ -84,6 +84,8 @@ async def test_onboard_refuses_leaky_or_unprotected_repos(tmp_home):
         pipeline = e.forge.get_file(REPO, ".drone.yml", ref="factory/onboarding")
         body, _, sig = pipeline.partition("---\nkind: signature\nhmac: ")
         assert sig.split("\n")[0] == e.ci.sign(REPO, body)  # signed, so a Protected repo runs it unattended
+        ignore = e.forge.get_file(REPO, ".gitignore", ref="factory/onboarding")
+        assert ".venv/" in ignore and ignore.count("build/") == 1  # merged into the repo's existing .gitignore
         assert "factory-state/ci" in str(e.forge._state(write=False).__enter__()["repos"][REPO]["labels"])
 
 

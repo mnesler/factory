@@ -26,15 +26,28 @@ VERIFY = {
     "python": """tests = ["tests/**", "**/test_*.py"]
 test_config = ["conftest.py", "**/conftest.py", "pytest.ini", "setup.cfg", "tox.ini"]
 
+# Checks run in the project's own virtualenv, not in the Python that launched Factory.
+[[commands]]
+name = "deps"
+kind = "build"
+run = '''
+set -e
+python3 -m venv .venv
+.venv/bin/pip install -q pytest pytest-cov ruff
+if [ -f requirements.txt ]; then .venv/bin/pip install -q -r requirements.txt
+elif [ -f pyproject.toml ]; then .venv/bin/pip install -q -e .
+fi
+'''
+
 [[commands]]
 name = "lint"
 kind = "lint"
-run = "ruff check ."
+run = ".venv/bin/ruff check ."
 
 [[commands]]
 name = "unit"
 kind = "test"
-run = "python -m pytest -q --junitxml=build/junit.xml"
+run = ".venv/bin/python -m pytest -q --junitxml=build/junit.xml"
 report = "build/junit.xml"
 """,
     "go": """tests = ["**/*_test.go"]
@@ -228,8 +241,27 @@ def signed_pipeline(yaml: str, hmac: str) -> str:
     return f"{yaml}---\nkind: signature\nhmac: {hmac}\n\n...\n"
 
 
+# Lines every onboarded repo ignores, so Factory's snapshots never commit environments or build output.
+GITIGNORE = {
+    "python": [".venv/", "__pycache__/", ".pytest_cache/", ".ruff_cache/", "build/", "coverage.xml", ".coverage",
+               ".scannerwork/", "*.egg-info/"],
+    "go": ["build/", "coverage.out", ".scannerwork/"],
+    "node": ["node_modules/", "build/", "dist/", "coverage/", ".scannerwork/"],
+}
+
+
+def gitignore_with(existing: str | None, lang: str) -> str | None:
+    """`existing` plus the lines `lang` needs; None when nothing is missing."""
+    have = {line.strip() for line in (existing or "").splitlines()}
+    missing = [line for line in GITIGNORE[lang] if line not in have]
+    if not missing:
+        return None
+    head = (existing or "").rstrip("\n")
+    return (head + "\n\n" if head else "") + "# Added by `factory onboard`\n" + "\n".join(missing) + "\n"
+
+
 def onboarding_files(repo: str, has_verify: bool, has_pyproject: bool, has_go: bool,
-                     has_package_json: bool) -> dict[str, str]:
+                     has_package_json: bool, gitignore: str | None = None) -> dict[str, str]:
     lang = detect_language(has_pyproject, has_go, has_package_json)
     files = {
         ".gitea/ISSUE_TEMPLATE/factory.md": ISSUE_TEMPLATE,
@@ -240,6 +272,8 @@ def onboarding_files(repo: str, has_verify: bool, has_pyproject: bool, has_go: b
     }
     if not has_verify:
         files[".factory/verify.toml"] = VERIFY[lang]
+    if (ignore := gitignore_with(gitignore, lang)) is not None:
+        files[".gitignore"] = ignore
     return files
 
 

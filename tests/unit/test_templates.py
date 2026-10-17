@@ -1,11 +1,21 @@
 """Onboarding templates must be valid for the tools that read them."""
 
 import re
+import tomllib
 
 import pytest
 import yaml
 
-from factory.engine.templates import COVERAGE, IMAGES, drone_yml, signed_pipeline, sonar_properties
+from factory.engine.templates import (
+    COVERAGE,
+    GITIGNORE,
+    IMAGES,
+    VERIFY,
+    drone_yml,
+    gitignore_with,
+    signed_pipeline,
+    sonar_properties,
+)
 
 
 @pytest.mark.parametrize("lang", sorted(IMAGES))
@@ -53,3 +63,20 @@ def test_signed_pipeline_matches_drone_sign_save_layout():
     assert out == "kind: pipeline\nname: x\n---\nkind: signature\nhmac: abc123\n\n...\n"
     assert signed_pipeline("kind: pipeline", "h").startswith("kind: pipeline\n---\n")
     assert [d["kind"] for d in yaml.safe_load_all(out) if d] == ["pipeline", "signature"]
+
+
+def test_python_checks_run_in_the_projects_own_venv():
+    # Factory's Python has none of the project's dependencies, so every check must use the repo's .venv.
+    cmds = tomllib.loads(VERIFY["python"])["commands"]
+    assert cmds[0]["name"] == "deps" and cmds[0]["kind"] == "build"
+    assert "requirements.txt" in cmds[0]["run"] and "pyproject.toml" in cmds[0]["run"]
+    assert all(c["run"].startswith(".venv/bin/") for c in cmds[1:])
+
+
+def test_gitignore_keeps_existing_lines_and_adds_only_missing_ones():
+    assert gitignore_with(None, "python").startswith("# Added by `factory onboard`\n.venv/\n")
+    merged = gitignore_with("*.log\nbuild/\n", "python")
+    assert merged.startswith("*.log\nbuild/\n\n# Added by")
+    assert merged.count("build/") == 1 and ".venv/" in merged
+    complete = "\n".join(GITIGNORE["go"]) + "\n"
+    assert gitignore_with(complete, "go") is None
