@@ -152,6 +152,15 @@ def acceptance_ids(mapping: Mapping[str, list[str]]) -> list[str]:
     return sorted({t for tests in mapping.values() for t in tests})
 
 
+def report_status(tests: Mapping[str, str], test_id: str) -> str | None:
+    """A test's status in a report. A parametrized test is reported once per case (`id[case]`); its bare ID stands
+    for all of them and takes the worst case's status. None when the report has no such test."""
+    if test_id in tests:
+        return tests[test_id]
+    cases = [status for tid, status in tests.items() if tid.startswith(test_id + "[")]
+    return min(cases, key=STATUS_RANK.__getitem__) if cases else None
+
+
 # ---------------------------------------------------------------- the locked set
 
 
@@ -250,10 +259,10 @@ def classify_check_red(
             invalid.append(f"criterion {cid} maps to no test")
     tests = collect_tests(results)
     ids = acceptance_ids(mapping)
-    passing = sorted(t for t in ids if tests.get(t) == "pass")
+    passing = sorted(t for t in ids if report_status(tests, t) == "pass")
     if passing:
         return CheckRedResult("vacuous", passing=passing, invalid=invalid)
-    missing = [t for t in ids if t not in tests]
+    missing = [t for t in ids if report_status(tests, t) is None]
     if missing:
         invalid.extend(f"test {t} is absent from the report" for t in missing
                        if not _compile_failure(t, results, acceptance_paths))
@@ -315,7 +324,7 @@ def evaluate_verify(
     outputs = {r.name: r.output for r in results if r.kind == "test"}
     test_output = "\n".join(outputs.values())
     for tid in acceptance_ids(mapping):
-        status = tests.get(tid, "missing")
+        status = report_status(tests, tid) or "missing"
         if status != "pass":
             failures.append({"kind": "acceptance", "id": tid, "status": status})
             failing.add(tid)

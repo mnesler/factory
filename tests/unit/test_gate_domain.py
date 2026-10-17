@@ -16,6 +16,7 @@ from factory.domain.gate import (
     parse_acceptance,
     parse_junit,
     parse_verify_toml,
+    report_status,
 )
 
 JUNIT = """<?xml version="1.0"?>
@@ -133,3 +134,27 @@ def test_report_less_test_command_is_one_test():
     assert b.tests == {"smoke": "pass"}
     v = evaluate_verify([res("smoke", "test", 1)], {}, b)
     assert v.failing_ids == ["smoke"]
+
+
+def test_a_bare_acceptance_id_covers_its_parametrized_cases():
+    # pytest reports `t::a[x]`, `t::a[y]`; the acceptance map names `t::a`.
+    report = {"t::a[x]": "pass", "t::a[y]": "fail", "t::ab": "pass", "t::b[1]": "pass", "t::c": "skip"}
+    assert report_status(report, "t::a") == "fail"        # worst case wins
+    assert report_status(report, "t::b") == "pass"
+    assert report_status(report, "t::c") == "skip"        # exact IDs still match directly
+    assert report_status(report, "t::a[x]") == "pass"
+    assert report_status(report, "t::d") is None
+    assert report_status({"t::ab": "pass"}, "t::a") is None  # a prefix of another name is not a case of it
+
+    mapping = {"AC1": ["t::a"], "AC2": ["t::b"]}
+    red = classify_check_red(mapping, ["AC1", "AC2"], [res("u", "test", 1, {"t::a[x]": "fail", "t::b[1]": "fail"})], [])
+    assert red.result == "red" and not red.invalid
+    vacuous = classify_check_red(mapping, ["AC1", "AC2"], [res("u", "test", 1, {"t::a[x]": "pass", "t::b[1]": "fail"})], [])
+    assert vacuous.result == "vacuous" and vacuous.passing == ["t::a"]
+
+    baseline = Baseline(commands={}, tests={})
+    ok = evaluate_verify([res("u", "test", 0, {"t::a[x]": "pass", "t::a[y]": "pass", "t::b[1]": "pass"})], mapping, baseline)
+    assert ok.ok
+    one_bad = evaluate_verify([res("u", "test", 1, {"t::a[x]": "pass", "t::a[y]": "fail", "t::b[1]": "pass"})],
+                              mapping, baseline)
+    assert not one_bad.ok and one_bad.failing_ids == ["t::a"]
