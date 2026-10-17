@@ -147,3 +147,19 @@ def test_log_and_diff_stat_describe_the_snapshot_chain(ws):
         {"path": "bin.dat", "status": "A", "additions": None, "deletions": None},
     ]
     assert w.log("r", s2, s2) == [] and w.diff_stat("r", s2, s2) == []
+
+
+def test_runs_of_one_repo_fetch_its_mirror_concurrently(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo = make_python_repo(tmp_path / "repo", {"a.txt": "a\n"})
+    w = GitWorkspace(tmp_path / "home")
+    url = f"file://{repo}"
+    w._fetch_mirror(url, "acme/api")
+    for i in range(3):
+        (repo / "a.txt").write_text(f"{i}\n")
+        git(repo, "commit", "-qam", f"c{i}")
+        with ThreadPoolExecutor(8) as pool:
+            mirrors = list(pool.map(lambda _: w._fetch_mirror(url, "acme/api"), range(8)))
+        head = git(repo, "rev-parse", "HEAD").stdout.strip()
+        assert git(mirrors[0], "rev-parse", "HEAD").stdout.strip() == head
