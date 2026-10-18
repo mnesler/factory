@@ -32,7 +32,7 @@ def test_openrouter_factory_resolves_stages_from_config():
 def test_a_suite_replaces_the_defaults_but_not_roles_set_in_config():
     cfg = ModelsCfg(suite="open-weight", review="me/reviewer")
     assert cfg.slug("implement") == cfg.suites["open-weight"]["codergen"]  # unset stage falls back to the suite
-    assert cfg.slug("tier1") == "z-ai/glm-5.3-flash"
+    assert cfg.slug("tier1") == "z-ai/glm-5.3-flash-20260826"
     assert cfg.slug("review") == "me/reviewer"
     assert ModelsCfg().slug("implement") == "anthropic/claude-opus-5.5"
 

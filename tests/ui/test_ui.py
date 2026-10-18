@@ -219,7 +219,7 @@ def test_new_run_picks_a_model_suite(daemon, browser):
     picker = page.get_by_test_id("model-picker")
     picker.get_by_role("radio", name="open-weight").click()
     picker.get_by_role("button", name="Models per stage").click()
-    assert page.locator("#model-implement").get_attribute("placeholder") == "z-ai/glm-5.2"
-    assert page.locator("#model-tier1").get_attribute("placeholder") == "z-ai/glm-5.3-flash"
+    assert page.locator("#model-implement").get_attribute("placeholder") == "z-ai/glm-5.2-20260616"
+    assert page.locator("#model-tier1").get_attribute("placeholder") == "z-ai/glm-5.3-flash-20260826"
     picker.get_by_role("radio", name="claude").click()
-    assert page.locator("#model-implement").get_attribute("placeholder") == "anthropic/claude-opus-5.5"
+    assert page.locator("#model-implement").get_attribute("placeholder") == "anthropic/claude-opus-5.5-20260921"

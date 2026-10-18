@@ -44,8 +44,8 @@ async def test_a_run_can_pick_a_model_suite(tmp_home, tmp_path):
         rid = await e.start(repo=str(repo), suite="open-weight", models={"implement": "x/coder"})
         assert (await e.wait(rid))["status"] == "succeeded"
         by_stage = {m["id"]: m["model"] for m in (await service.get_run(rid))["models"]}
-        assert by_stage["plan"] == "z-ai/glm-5.2" and by_stage["implement"] == "x/coder"
-        assert by_stage["review"] == "deepseek/deepseek-v4.1-flash"
+        assert by_stage["plan"] == "z-ai/glm-5.2-20260616" and by_stage["implement"] == "x/coder"
+        assert by_stage["review"] == "deepseek/deepseek-v4.1-flash-20260910"
         assert {s["id"] for s in service.model_suites()} >= {"claude", "open-weight"}
         with pytest.raises(service.ServiceError, match="unknown model suite"):
             await e.start(repo=str(repo), suite="nope")

@@ -50,16 +50,17 @@ class SandboxCfg(BaseModel):
 # Named model lineups. A run picks one with `suite`; `[models] suite` makes one the default for every run, forge runs
 # included. `[models.suites.NAME]` in config.toml adds a suite or replaces a built-in one.
 DEFAULT_SUITES: dict[str, dict[str, str]] = {
+    # Dated OpenRouter slugs pin a release, so runs stay comparable when a plain slug moves to a newer one.
     "claude": {
-        "codergen": "anthropic/claude-opus-5.5", "review": "anthropic/claude-sonnet-5.5",
-        "tier1": "anthropic/claude-haiku-5.5", "tier2": "anthropic/claude-sonnet-5.5",
-        "triage": "anthropic/claude-sonnet-5.5", "postmortem": "anthropic/claude-sonnet-5.5",
+        "codergen": "anthropic/claude-opus-5.5-20260921", "review": "anthropic/claude-sonnet-5.5-20260928",
+        "tier1": "anthropic/claude-haiku-5.5-20261007", "tier2": "anthropic/claude-sonnet-5.5-20260928",
+        "triage": "anthropic/claude-sonnet-5.5-20260928", "postmortem": "anthropic/claude-sonnet-5.5-20260928",
     },
     # Downloadable weights only; z-ai/glm-5.3 is stronger at the same price but its weights are still gated.
     "open-weight": {
-        "codergen": "z-ai/glm-5.2", "review": "deepseek/deepseek-v4.1-flash",
-        "tier1": "z-ai/glm-5.3-flash", "tier2": "deepseek/deepseek-v4.1-flash",
-        "triage": "deepseek/deepseek-v4.1-flash", "postmortem": "deepseek/deepseek-v4.1-flash",
+        "codergen": "z-ai/glm-5.2-20260616", "review": "deepseek/deepseek-v4.1-flash-20260910",
+        "tier1": "z-ai/glm-5.3-flash-20260826", "tier2": "deepseek/deepseek-v4.1-flash-20260910",
+        "triage": "deepseek/deepseek-v4.1-flash-20260910", "postmortem": "deepseek/deepseek-v4.1-flash-20260910",
     },
 }
 
