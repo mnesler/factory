@@ -40,6 +40,7 @@ export type NodeState = { id: string; status: string; visits: number; type?: str
 export type ForgeRun = { repo: string; issue_number: number; pr_number?: number | null; branch: string; sealed_sha?: string | null };
 
 export type StageModel = { id: string; label: string; default: string; model: string; overridden: boolean };
+export type ModelSuite = { id: string; models: Record<string, string>; default: boolean };
 
 export type RunDetail = {
   run: Run;
@@ -136,6 +137,7 @@ export const api = {
   details: (id: string) => request<Record<string, any[]>>("GET", `/api/runs/${rid(id)}/details`),
   diff: (id: string, a: string, b: string) => request<{ diff: string }>("GET", `/api/runs/${rid(id)}/diff?a=${a}&b=${b}`),
   models: () => request<StageModel[]>("GET", "/api/models"),
+  suites: () => request<ModelSuite[]>("GET", "/api/models/suites"),
   git: (id: string) => request<GitView>("GET", `/api/runs/${rid(id)}/git`),
   file: (id: string, sha: string, path: string) =>
     request<FileAt>("GET", `/api/runs/${rid(id)}/file?sha=${sha}&path=${encodeURIComponent(path)}`),

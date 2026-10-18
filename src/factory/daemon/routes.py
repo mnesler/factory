@@ -166,6 +166,11 @@ async def models() -> list[dict[str, Any]]:
     return service.model_stages()
 
 
+@router.get("/models/suites")
+async def model_suites() -> list[dict[str, Any]]:
+    return service.model_suites()
+
+
 @router.get("/graphs/{name}")
 async def graph(name: str, approve_plan: bool = False) -> dict[str, Any]:
     from factory.domain import graphs  # noqa: F401

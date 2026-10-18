@@ -43,7 +43,7 @@ repeat failure with no model call.
 | Command | |
 |---|---|
 | `factory serve` | Run the daemon in the foreground |
-| `factory run "<goal>" [--repo P \| --new-repo N \| --greenfield] [--approve-plan] [--model ROLE=SLUG] [--follow]` | Standalone run |
+| `factory run "<goal>" [--repo P \| --new-repo N \| --greenfield] [--approve-plan] [--model ROLE=SLUG] [--suite claude\|open-weight] [--follow]` | Standalone run |
 | `factory run --issue OWNER/REPO#N` | Queue a forge issue |
 | `factory status [RUN]`, `factory logs RUN [-f]` | Inspect |
 | `factory steer RUN "msg"`, `factory resume RUN --action A [-m MSG]`, `factory stop RUN` | Steer and answer pauses |
