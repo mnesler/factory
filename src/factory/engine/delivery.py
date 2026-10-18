@@ -182,11 +182,14 @@ async def execute_await_ci(run_id: str, node: Node, state: dict[str, Any], count
     run = state.get("issue") or {}
     repo = run.get("repo")
     deadline = await clock() + parse_duration(cont.config.ci.timeout)
+    # A later visit can wait on the same sha and build (Implement changed nothing), so each wait gets its own id
+    # for the ci_result idempotency key; otherwise the repeat result is deduplicated away and never arrives.
+    wait = f"{node.id}.{state['visits'].get(node.id, 0) + 1}"
     build: int | None = None
     infra_failures = 0
     while True:
         await set_waiting(run_id, {"kind": "ci", "workflow_id": DBOS.workflow_id, "sha": sha, "build": build,
-                                   "repo": repo, "node_id": node.id})
+                                   "repo": repo, "node_id": node.id, "wait": wait})
         msg = await wait_inbox(run_id, "ci_result", deadline=deadline, sha=sha, build=build,
                                states=["success", "failure", "error", "blocked"])
         await set_waiting(run_id, None)
