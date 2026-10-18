@@ -123,7 +123,10 @@ steps:
       SONAR_HOST_URL: http://sonarqube:9000
       SONAR_TOKEN: {{from_secret: sonar_token}}
     commands:
+      # One analysis per PR (needs SonarQube with the community branch plugin), compared against its base branch.
       - sonar-scanner -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
+        -Dsonar.pullrequest.key=${{DRONE_PULL_REQUEST}} -Dsonar.pullrequest.branch=${{DRONE_SOURCE_BRANCH}}
+        -Dsonar.pullrequest.base=${{DRONE_TARGET_BRANCH}}
   - name: trivy-fs
     image: aquasec/trivy:latest
     commands:

@@ -10,9 +10,11 @@ FAILING = {"projectStatus": {"status": "ERROR", "conditions": [
 ]}}
 
 
-def sonar(analyses, issues=(), hotspots=()):
+def sonar(analyses, issues=(), hotspots=(), seen=None):
     def handle(req: httpx.Request) -> httpx.Response:
         p = req.url.path
+        if seen is not None:
+            seen.append((p.rsplit("/api", 1)[-1], req.url.params.get("pullRequest")))
         if p.endswith("/project_analyses/search"):
             return httpx.Response(200, json={"analyses": analyses})
         if p.endswith("/qualitygates/project_status"):
@@ -53,7 +55,8 @@ def test_no_analysis_or_unreachable_sonar_gives_no_report():
 
 
 def test_drone_puts_the_gate_report_before_a_failed_sonar_log():
-    build = {"number": 7, "after": "abc123",
+    seen = []
+    build = {"number": 7, "after": "abc123", "event": "pull_request", "ref": "refs/pull/17/head",
              "stages": [{"number": 1, "steps": [{"number": 2, "name": "sonar-scan", "status": "failure"}]}]}
 
     def handle(req: httpx.Request) -> httpx.Response:
@@ -61,9 +64,10 @@ def test_drone_puts_the_gate_report_before_a_failed_sonar_log():
             return httpx.Response(200, json=build)
         return httpx.Response(200, json=[{"out": "QUALITY GATE STATUS: FAILED - View details\n"}])
 
-    drone = DroneCI("http://drone.test", token="t", sonar=sonar([{"key": "a-mine", "revision": "abc123"}]))
+    drone = DroneCI("http://drone.test", token="t", sonar=sonar([{"key": "a-mine", "revision": "abc123"}], seen=seen))
     drone.http = httpx.Client(base_url="http://drone.test/api", transport=httpx.MockTransport(handle))
     [(step, log)] = drone.failed_step_logs("acme/api", 7)
     assert step == "sonar-scan"
     assert log.startswith("SonarQube quality gate for abc123: ERROR\n- new_violations = 1")
     assert log.endswith("QUALITY GATE STATUS: FAILED - View details\n")
+    assert ("/project_analyses/search", "17") in seen and ("/issues/search", "17") in seen

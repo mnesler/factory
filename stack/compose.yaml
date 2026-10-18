@@ -87,7 +87,9 @@ services:
     volumes: [sonar-db:/var/lib/postgresql/data]
 
   sonarqube:
-    image: sonarqube:10-community
+    # SonarQube Community Build with the community branch plugin, so each PR gets its own analysis (Community has
+    # one branch per project: concurrent PR scans overwrite each other). Plugin and SonarQube versions must match.
+    image: mc1arke/sonarqube-with-community-branch-plugin:26.5.0.122743-community
     environment:
       SONAR_JDBC_URL: jdbc:postgresql://sonar-db:5432/sonar
       SONAR_JDBC_USERNAME: sonar
