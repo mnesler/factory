@@ -1,11 +1,21 @@
 """Onboarding templates must be valid for the tools that read them."""
 
 import re
+import tomllib
 
 import pytest
 import yaml
 
-from factory.engine.templates import IMAGES, drone_yml, sonar_properties
+from factory.engine.templates import (
+    COVERAGE,
+    GITIGNORE,
+    IMAGES,
+    VERIFY,
+    drone_yml,
+    gitignore_with,
+    signed_pipeline,
+    sonar_properties,
+)
 
 
 @pytest.mark.parametrize("lang", sorted(IMAGES))
@@ -29,3 +39,44 @@ def test_no_step_is_named_after_a_host_the_pipeline_calls(lang):
     hosts = set(re.findall(r"https?://([A-Za-z0-9_.-]+)", text))
     names = {s["name"] for d in yaml.safe_load_all(text) for s in d["steps"]}
     assert hosts and not names & hosts
+
+
+@pytest.mark.parametrize("lang", sorted(IMAGES))
+def test_coverage_is_reported_to_sonar(lang):
+    # Without a coverage report SonarQube reads new code as 0% covered and its default gate fails every change.
+    props = sonar_properties("acme/api", lang)
+    report = COVERAGE[lang].split("=", 1)[1].strip()
+    assert COVERAGE[lang] in props
+    if lang != "node":  # npm test decides its own coverage output
+        test = next(s for d in yaml.safe_load_all(drone_yml("acme/api", lang)) for s in d["steps"] if s["name"] == "test")
+        assert any(report in c for c in test["commands"])
+
+
+@pytest.mark.parametrize("lang", sorted(IMAGES))
+def test_pipelines_run_one_at_a_time(lang):
+    docs = list(yaml.safe_load_all(drone_yml("acme/api", lang)))
+    assert all(d["concurrency"] == {"limit": 1} for d in docs)
+
+
+def test_signed_pipeline_matches_drone_sign_save_layout():
+    out = signed_pipeline("kind: pipeline\nname: x\n", "abc123")
+    assert out == "kind: pipeline\nname: x\n---\nkind: signature\nhmac: abc123\n\n...\n"
+    assert signed_pipeline("kind: pipeline", "h").startswith("kind: pipeline\n---\n")
+    assert [d["kind"] for d in yaml.safe_load_all(out) if d] == ["pipeline", "signature"]
+
+
+def test_python_checks_run_in_the_projects_own_venv():
+    # Factory's Python has none of the project's dependencies, so every check must use the repo's .venv.
+    cmds = tomllib.loads(VERIFY["python"])["commands"]
+    assert cmds[0]["name"] == "deps" and cmds[0]["kind"] == "build"
+    assert "requirements.txt" in cmds[0]["run"] and "pyproject.toml" in cmds[0]["run"]
+    assert all(c["run"].startswith(".venv/bin/") for c in cmds[1:])
+
+
+def test_gitignore_keeps_existing_lines_and_adds_only_missing_ones():
+    assert gitignore_with(None, "python").startswith("# Added by `factory onboard`\n.venv/\n")
+    merged = gitignore_with("*.log\nbuild/\n", "python")
+    assert merged.startswith("*.log\nbuild/\n\n# Added by")
+    assert merged.count("build/") == 1 and ".venv/" in merged
+    complete = "\n".join(GITIGNORE["go"]) + "\n"
+    assert gitignore_with(complete, "go") is None

@@ -71,6 +71,11 @@ class DroneCI:
         r.raise_for_status()
         return int(r.json()["number"])
 
+    def sign(self, repo: str, pipeline: str) -> str | None:
+        r = self.http.post(f"/repos/{repo}/sign", json={"data": pipeline})
+        r.raise_for_status()
+        return str(r.json()["data"])
+
     def repo_settings(self, repo: str) -> RepoSettings:
         info = self._get(f"/repos/{repo}")
         if info is None:

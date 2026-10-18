@@ -138,12 +138,15 @@ then reports `"forge": "gitea"`.
    backend = "drone"
    url = "http://drone.localhost"
    ```
-4. **Drone.** Activate the repo, mark it **Protected** (a build whose `.drone.yml` changed waits for a
-   person's approval) and add a `sonar_token` secret (a SonarQube analysis token) available to pull requests.
+4. **Drone.** Activate the repo, mark it **Protected** (Drone then runs only pipelines carrying a valid
+   signature; anything else waits for a person's approval) and add a `sonar_token` secret (a SonarQube
+   analysis token) available to pull requests.
 5. `factory onboard acme/api` creates the labels, the webhook and branch protection, and opens a PR adding
    the issue template, `.drone.yml`, `trivy.yaml`, Sonar settings and `.factory/verify.toml`. It refuses a
-   repo whose deploy secrets reach `pull_request` builds or that is not Protected in Drone. Running it again
-   brings the onboarding PR up to date. Approve its blocked build in Drone, then merge it.
+   repo whose deploy secrets reach `pull_request` builds or that is not Protected in Drone. The pipeline it
+   adds is signed through Drone's API, so builds start on their own; whoever edits `.drone.yml` later must
+   re-sign it (`drone sign --save OWNER/REPO`) or each build waits for approval. Running onboard again brings
+   the onboarding PR up to date. Merge it once its build is green.
 6. Write an issue with `## Acceptance criteria` (`- [ ] AC1: ...`) and add `factory/ready`.
 
 Deploy repos (`<app>-deploy`, branches `main`/`staging`/`prod`) start from
