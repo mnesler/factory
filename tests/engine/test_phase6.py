@@ -81,6 +81,7 @@ async def test_unchanged_sha_after_ci_failure_gets_the_existing_result(tmp_home)
         await e.wait_for(lambda: len(failures()) == 2, 120)
         assert {r["sha"] for r in failures()} == {pause["sha"]}
         assert len({r["pipeline"] for r in failures()}) == 1
+        await e.wait_pause(rid, "ci_repeat", timeout=60)  # the same failure twice; stopping mid-step can be lost
         await service.stop(rid)
         await e.wait(rid)
 
