@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from factory.engine import runtime
 from factory.testing import make_python_repo
 from tests.daemon_harness import Daemon, write_config
 
@@ -94,6 +95,9 @@ def test_second_daemon_is_refused_and_lock_survives_kill9(tmp_path):
         first.stop()
 
 
+# The bump patch moves the daemon to the next workflow version; runs started before it stay on the current one.
+NEXT_VERSION = f"factory-wf-{runtime.WORKFLOW_COMPAT_N + 1}"
+
 PATCH_NO_BUMP = """
 import factory.domain.prompts as p
 p.IMPLEMENT_PROMPT = p.IMPLEMENT_PROMPT + "\\n(changed wording, same step sequence)"
@@ -103,8 +107,8 @@ PATCH_BUMP = """
 from dbos import DBOS
 import factory.engine.runtime as rt
 import factory.engine.router as router
-rt.WORKFLOW_COMPAT_N = 2
-rt.APP_VERSION = "factory-wf-2"
+rt.WORKFLOW_COMPAT_N += 1
+rt.APP_VERSION = f"factory-wf-{rt.WORKFLOW_COMPAT_N}"
 
 @DBOS.step()
 async def extra_audit_step(run_id: str, node_id: str) -> None:
@@ -148,12 +152,12 @@ def test_upgrade_without_bump_recovers_and_with_bump_migrates(tmp_path):
         d.env = {"FACTORY_TEST_SHELL_SLEEP": "0.1", **_plugin(tmp_path, "bump", PATCH_BUMP)}
         d.start()
         pending = d.call("GET", "/api/upgrade-runs")
-        assert [p["run_id"] for p in pending] == ["upg-b"] and pending[0]["app_version"] == "factory-wf-1"
+        assert [p["run_id"] for p in pending] == ["upg-b"] and pending[0]["app_version"] == runtime.APP_VERSION
         assert pending[0]["node"] == "Implement"
         migrated = d.call("POST", "/api/upgrade-runs")
-        assert migrated[0]["new_workflow_id"] == "upg-b@factory-wf-2"
+        assert migrated[0]["new_workflow_id"] == f"upg-b@{NEXT_VERSION}"
         run = d.wait_status("upg-b", timeout=120)
-        assert run["status"] == "succeeded" and run["app_version"] == "factory-wf-2"
+        assert run["status"] == "succeeded" and run["app_version"] == NEXT_VERSION
         assert d.call("GET", "/api/upgrade-runs") == []
     finally:
         d.stop()

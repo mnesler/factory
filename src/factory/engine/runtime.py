@@ -15,7 +15,7 @@ from factory.container import Container, container, install
 log = logging.getLogger("factory.runtime")
 
 # Bump N only for a change that alters the step sequence of an existing workflow (Section 5.6).
-WORKFLOW_COMPAT_N = 1
+WORKFLOW_COMPAT_N = 2
 APP_VERSION = f"factory-wf-{WORKFLOW_COMPAT_N}"
 
 T = TypeVar("T")
