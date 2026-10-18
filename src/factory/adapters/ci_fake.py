@@ -35,6 +35,7 @@ class FakeCI:
                 st.setdefault("settings", {})
                 st.setdefault("logs", {})
                 st.setdefault("restarts", [])
+                st.setdefault("secrets", {})
                 yield st
                 if write:
                     tmp = Path(str(self.path) + ".tmp")
@@ -69,6 +70,11 @@ class FakeCI:
                     if x["status"] not in ("success", "failure", "error", "killed"):
                         x["status"] = status
                 b["queue"] = [status if q not in ("success", "failure", "error", "killed") else q for q in b["queue"]]
+
+    def secret_digest(self, repo: str, name: str) -> dict[str, Any] | None:
+        """Test helper: the sha256 of a stored value and its pull_request flag (values are never kept)."""
+        with self._state(write=False) as st:
+            return st["secrets"].get(repo, {}).get(name)
 
     def restarts(self) -> list[Any]:
         with self._state(write=False) as st:
@@ -125,3 +131,18 @@ class FakeCI:
         with self._state(write=False) as st:
             s = st["settings"].get(repo, {"protected": True, "pull_request_secrets": ["sonar_token"]})
             return RepoSettings(s["protected"], s["pull_request_secrets"])
+
+    def list_secrets(self, repo: str) -> list[str] | None:
+        with self._state(write=False) as st:
+            return sorted(st["secrets"].get(repo, {}))
+
+    def set_secret(self, repo: str, name: str, value: str, pull_request: bool = False) -> None:
+        import hashlib
+
+        with self._state() as st:
+            st["secrets"].setdefault(repo, {})[name] = {"sha256": hashlib.sha256(value.encode()).hexdigest(),
+                                                        "pull_request": pull_request}
+
+    def delete_secret(self, repo: str, name: str) -> None:
+        with self._state() as st:
+            st["secrets"].get(repo, {}).pop(name, None)

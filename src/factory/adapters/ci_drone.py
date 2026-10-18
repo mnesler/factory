@@ -78,3 +78,20 @@ class DroneCI:
         secrets = self._get(f"/repos/{repo}/secrets") or []
         return RepoSettings(protected=bool(info.get("protected")),
                             pull_request_secrets=sorted(s["name"] for s in secrets if s.get("pull_request")))
+
+    def list_secrets(self, repo: str) -> list[str] | None:
+        if self._get(f"/repos/{repo}") is None:
+            return None
+        return sorted(s["name"] for s in self._get(f"/repos/{repo}/secrets") or [])
+
+    def set_secret(self, repo: str, name: str, value: str, pull_request: bool = False) -> None:
+        body = {"data": value, "pull_request": pull_request, "pull_request_push": False}
+        r = self.http.patch(f"/repos/{repo}/secrets/{name}", json=body)
+        if r.status_code == 404:
+            r = self.http.post(f"/repos/{repo}/secrets", json={"name": name, **body})
+        r.raise_for_status()
+
+    def delete_secret(self, repo: str, name: str) -> None:
+        r = self.http.delete(f"/repos/{repo}/secrets/{name}")
+        if r.status_code != 404:
+            r.raise_for_status()

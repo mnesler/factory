@@ -112,6 +112,21 @@ export type Lesson = {
 
 export type Overlay = { id: number; target: string; text: string; status: "active" | "disabled"; lesson_id?: number | null; created_at: string };
 
+export type CredentialValue = { secret: string; set: boolean; set_at?: string; set_by?: string; fingerprint?: string };
+export type CredentialRef = { app: string; name: string; env?: string; repo?: string };
+export type CredentialStatus = {
+  app: string;
+  deploy_repo: string;
+  manifest_path: string;
+  manifest_error: string | null;
+  in_ci: { app: boolean; deploy: boolean };
+  envs: string[];
+  env: { name: string; description: string; optional: boolean; values: Record<string, CredentialValue | null> }[];
+  orphans: string[];
+  pipeline: (CredentialValue & { name: string; repo: "app" | "deploy"; repo_name: string; description: string; optional: boolean })[];
+  pipeline_synced: boolean | null;
+};
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -174,6 +189,11 @@ export const api = {
   overlays: () => request<Overlay[]>("GET", "/api/overlays"),
   addOverlay: (target: string, text: string) => request<Overlay>("POST", "/api/overlays", { target, text }),
   overlayAction: (id: number, action: "disable" | "enable") => request<Overlay>("POST", `/api/overlays/${id}/${action}`),
+  credentialApps: () => request<{ apps: string[] }>("GET", "/api/credentials"),
+  credentials: (app: string) => request<CredentialStatus>("GET", `/api/credentials/status?app=${encodeURIComponent(app)}`),
+  setCredential: (ref: CredentialRef, value: string) => request<{ fingerprint: string }>("POST", "/api/credentials", { ...ref, value }),
+  deleteCredential: (ref: CredentialRef) => request("POST", "/api/credentials/delete", ref),
+  syncCredentials: (app: string) => request<{ changed: boolean; pr?: number }>("POST", "/api/credentials/sync", { app }),
   health: () => request<{ forge: string | null }>("GET", "/api/health"),
   blob: async (hash: string) => (await fetch(`/api/blobs/${hash}`)).text(),
 };

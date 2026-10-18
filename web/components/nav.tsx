@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, BookOpen, Brain, Factory, Gauge, Inbox, Lightbulb, Plus, Rocket, Siren } from "lucide-react";
+import { Activity, BookOpen, Brain, Factory, Gauge, Inbox, KeyRound, Lightbulb, Plus, Rocket, Siren } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -14,6 +14,7 @@ const LINKS = [
   { href: "/calibration/", label: "Calibration", Icon: Gauge },
   { href: "/releases/", label: "Releases", Icon: Rocket },
   { href: "/incidents/", label: "Incidents", Icon: Siren },
+  { href: "/credentials/", label: "Credentials", Icon: KeyRound },
   { href: "/help/", label: "Guide", Icon: BookOpen },
 ];
 

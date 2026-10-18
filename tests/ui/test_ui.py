@@ -72,7 +72,7 @@ def test_guide_covers_every_tab_in_the_nav(daemon, browser):
     nav.get_by_role("link", name="Guide").click()
     page.get_by_role("heading", name="Guide").wait_for()
     tabs = [t.strip() for t in nav.get_by_role("link").all_text_contents() if t.strip() != "Guide"]
-    assert len(tabs) == 8
+    assert len(tabs) == 9
     for tab in tabs:
         section = page.get_by_test_id(f"help-{'new' if tab == 'New run' else tab.lower()}")
         assert section.get_by_role("heading", name=tab).is_visible(), tab

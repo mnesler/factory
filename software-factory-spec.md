@@ -239,7 +239,7 @@ All are read by the daemon only. None is ever placed in the sandbox.
 | `OPENROUTER_API_KEY` | Model requests | Both |
 | `FACTORY_GITEA_TOKEN` | A dedicated `factory-bot` Gitea user with write access to onboarded repos | Forge |
 | `FACTORY_GITEA_WEBHOOK_SECRET` | HMAC verification of Gitea webhooks | Forge |
-| `FACTORY_DRONE_TOKEN` | Read builds and logs, restart builds | Forge |
+| `FACTORY_DRONE_TOKEN` | Read builds and logs, restart builds; write repo secrets from the Credentials page (Section 16.7) | Forge |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Pub/Sub pull of alerts, Cloud Logging read | Forge with `gcp` observability |
 
 Deploy credentials (registry push, Cloud Run deploy) live only in Drone secrets. Factory never deploys anything.
@@ -1426,6 +1426,16 @@ Factory does not run deploys. The reconciler reads deploy-repo commit statuses a
 `[environments.<name>] target = "docker"` deploys to Docker on the host instead of Cloud Run. The deploy pipeline uses a host-mounted runner to `docker compose up` the service as `<app>-<env>`, routed by Traefik at `<app>-<env>.localhost`. With the `docker` observability adapter, the whole loop runs without GCP.
 
 ---
+
+### 16.7 App Credentials
+
+Apps often need keys for outside services (Google Maps, Clerk, a GCP service account). Factory never obtains them; a human enters them in the UI, and Factory routes them to Drone.
+
+- **Manifest.** An app repo declares the environment variables it needs in `.factory/secrets.toml`: one `[NAME]` table per variable, with optional `description`, `envs` (default `["dev", "staging", "prod"]`) and `optional` (default false). Names are `UPPER_SNAKE_CASE` and may not shadow pipeline variables. It holds names only, so the Implement prompt tells agents to declare any credential their code reads, and to make tests pass without one.
+- **Write-only entry.** The Credentials page shows each declared name per environment as set or missing, plus the pipeline secrets of Section 15.4. A value is sent once to the daemon, which writes it to the deploy repo's Drone secret `env__<env>__<NAME>` with `pull_request` off, and records who set it, when, and the last four characters (values of 16 characters or more) as a `credential_set` event. Values are never stored, logged or returned. Pipeline secrets go to the repo that uses them; only `sonar_token` is available to `pull_request` builds.
+- **Pipeline sync.** Drone only injects secrets a pipeline names, so the deploy step's environment carries a generated block between `# BEGIN factory credentials` and `# END factory credentials`: `FACTORY_SECRETS_<env>` (the names; `?` marks optional) and `FS__<env>__<NAME>: {from_secret: env__<env>__<NAME>}` for each. When the block does not match the manifest, the page offers to open a PR on the deploy repo with the new block; a human merges it.
+- **Delivery.** `scripts/app_env.py` passes the values for the environment being deployed to the app: a compose override for the `docker` target, an `env:` list on the container for `cloudrun`. A required name with no value fails the deploy with a message naming it.
+- Secrets no longer declared but still in Drone are listed so they can be deleted.
 
 ## 17. Operate: Incidents Become Issues
 

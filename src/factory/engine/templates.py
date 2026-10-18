@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from factory.domain.credentials import ENVS, Manifest, drone_name, step_var
+
 ISSUE_TEMPLATE = """---
 name: Factory task
 about: A spec Factory can implement. Add the factory/ready label to queue it.
@@ -231,3 +233,46 @@ def deploy_repo_files(app: str, target: str = "docker") -> dict[str, str]:
             files[str(p.relative_to(root))] = text
     files["image.digest"] = "unset\n"  # registry/app:<git sha>@sha256:<digest>, written by the app pipeline
     return files
+
+
+CREDENTIALS_BEGIN = "# BEGIN factory credentials"
+CREDENTIALS_END = "# END factory credentials"
+
+
+def deploy_drone_with_credentials(text: str, manifest: Manifest) -> str:
+    """The deploy repo's .drone.yml with its generated credentials block rewritten from the manifest.
+
+    Drone only injects secrets a pipeline names statically, so every declared name is listed for every
+    environment it applies to; scripts/app_env.py picks the ones for the environment being deployed.
+    """
+    lines = text.splitlines()
+    begin = next((i for i, line in enumerate(lines) if line.strip().startswith(CREDENTIALS_BEGIN)), None)
+    if begin is not None:
+        end = next((i for i in range(begin, len(lines)) if lines[i].strip().startswith(CREDENTIALS_END)), None)
+        if end is None:
+            raise ValueError(f".drone.yml has `{CREDENTIALS_BEGIN}` but no `{CREDENTIALS_END}`")
+        header = lines[begin]
+    else:
+        anchor = next((i for i, line in enumerate(lines) if line.strip().startswith("GOOGLE_CREDENTIALS:")), None)
+        if anchor is None:
+            raise ValueError("the deploy step of .drone.yml has no credentials block and no GOOGLE_CREDENTIALS "
+                             "line to put one after")
+        begin = end = anchor + 1
+        header = " " * (len(lines[anchor]) - len(lines[anchor].lstrip())) + CREDENTIALS_BEGIN + \
+            " (generated from the app's .factory/secrets.toml; update from Factory's Credentials page)"
+        lines.insert(begin, "")  # replaced below with the block
+    pad = header[: len(header) - len(header.lstrip())]
+    block = [header]
+    for env in ENVS:
+        specs = [s for s in manifest.secrets if env in s.envs]
+        names = " ".join(s.name + ("?" if s.optional else "") for s in specs)
+        block.append(f'{pad}FACTORY_SECRETS_{env}: "{names}"')
+        block += [f"{pad}{step_var(env, s.name)}: {{from_secret: {drone_name(env, s.name)}}}" for s in specs]
+    block.append(pad + CREDENTIALS_END)
+    return "\n".join(lines[:begin] + block + lines[end + 1:]) + "\n"
+
+
+def deploy_script(name: str) -> str:
+    from pathlib import Path
+
+    return (Path(__file__).resolve().parent.parent / "templates" / "deploy" / "scripts" / name).read_text()

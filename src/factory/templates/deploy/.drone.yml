@@ -14,6 +14,8 @@ steps:
     image: google/cloud-sdk:alpine
     environment:
       GOOGLE_CREDENTIALS: {from_secret: gcp_deploy_credentials}
+      # BEGIN factory credentials (generated from the app's .factory/secrets.toml; update from Factory's Credentials page)
+      # END factory credentials
     volumes:
       - name: docker
         path: /var/run/docker.sock

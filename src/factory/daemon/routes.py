@@ -351,6 +351,72 @@ async def calibration() -> list[dict[str, Any]]:
     return [asdict(r) for r in rows]
 
 
+# ---------------------------------------------------------------- credentials (write-only, stored in Drone)
+
+
+class CredentialRef(BaseModel):
+    app: str
+    name: str
+    env: str | None = None  # a declared app credential for this environment
+    repo: str | None = None  # or a pipeline secret of the "app" or "deploy" repo
+    user: str = ""
+
+
+class CredentialSet(CredentialRef):
+    value: str
+
+
+class _AppBody(BaseModel):
+    app: str
+
+
+def _credentials_call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    from factory.engine.credentials import CredentialError
+
+    async def run() -> Any:
+        try:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        except CredentialError as e:
+            raise HTTPException(400, str(e)) from e
+    return run()
+
+
+@router.get("/credentials")
+async def credential_apps() -> dict[str, Any]:
+    from factory.engine import credentials
+
+    return {"apps": credentials.apps()}
+
+
+@router.get("/credentials/status")
+async def credential_status(app: str) -> dict[str, Any]:
+    from factory.engine import credentials
+
+    return await _credentials_call(credentials.status, app)
+
+
+@router.post("/credentials")
+async def credential_set(req: CredentialSet) -> dict[str, Any]:
+    from factory.engine import credentials
+
+    return await _credentials_call(credentials.set_value, req.app, req.name, req.value, req.env, req.repo,
+                                   req.user)
+
+
+@router.post("/credentials/delete")
+async def credential_delete(req: CredentialRef) -> dict[str, Any]:
+    from factory.engine import credentials
+
+    return await _credentials_call(credentials.delete_value, req.app, req.name, req.env, req.repo, req.user)
+
+
+@router.post("/credentials/sync")
+async def credential_sync(body: _AppBody) -> dict[str, Any]:
+    from factory.engine import credentials
+
+    return await _credentials_call(credentials.sync_pipeline, body.app)
+
+
 # ---------------------------------------------------------------- forge, releases, incidents
 
 

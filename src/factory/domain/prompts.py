@@ -70,6 +70,10 @@ The acceptance tests and test configuration are locked. Edits to locked files ar
 verification, so change the implementation, never the tests. You may add your own extra tests.
 If you were sent back by a failed verification, review, CI run or merge, fix exactly what it reports.
 Run the verify commands from `.factory/verify.toml` yourself before finishing.
+If the code needs a credential for an outside service (an API key, a client secret), read it from an
+environment variable and declare that variable in `.factory/secrets.toml` (`[NAME]` with an optional
+`description`). A human supplies the values; never write a real key into the code, tests or config, and make
+tests work without one.
 """
 
 REVIEW_PROMPT = """\

@@ -1,4 +1,4 @@
-import { Activity, Brain, Gauge, Inbox, Lightbulb, Plus, Rocket, Siren } from "lucide-react";
+import { Activity, Brain, Gauge, Inbox, KeyRound, Lightbulb, Plus, Rocket, Siren } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -156,6 +156,23 @@ const TABS: Tab[] = [
     ],
     do: ["Follow the links to the issue or the fix. Incidents become issues a person marks ready before Factory fixes them."],
     when: "When something breaks in a live app. Only used with Gitea.",
+  },
+  {
+    id: "credentials",
+    href: "/credentials/",
+    label: "Credentials",
+    Icon: KeyRound,
+    summary: "Keys your apps need for outside services, such as Google Maps, Clerk or a GCP account.",
+    see: [
+      <>A grid of each key an app asks for, per environment (<strong>dev</strong>, <strong>staging</strong>, <strong>prod</strong>), marked <strong>set</strong> or <strong>missing</strong>. An app lists what it needs in <code>.factory/secrets.toml</code>.</>,
+      <><strong>Pipeline secrets</strong>: keys the build and deploy pipelines use themselves, like the registry login.</>,
+      "A set key shows its last four characters, so you can tell keys apart. The full value is never shown again.",
+    ],
+    do: [
+      "Click Set, paste the key and save. It goes straight to Drone; Factory and its AI never keep or see it.",
+      "If asked, open the PR on the deploy repo and merge it, so deploys hand the keys to the app.",
+    ],
+    when: "When an app needs a new key, or a key must be replaced. A deploy that is missing a key fails and names it. Only used with Gitea.",
   },
 ];
 

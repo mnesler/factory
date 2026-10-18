@@ -13,11 +13,14 @@ case "$TARGET" in
     echo "$GOOGLE_CREDENTIALS" > /tmp/creds.json
     gcloud auth activate-service-account --key-file /tmp/creds.json
     sed -e "s|__IMAGE__|$IMAGE|g" -e "s|__SERVICE__|$APP-$ENV|g" -e "s|__GIT_SHA__|$SHA|g" service.yaml > /tmp/service.yaml
+    python3 scripts/app_env.py "$ENV" cloudrun /tmp/service.yaml
     # Cloud Run sends no traffic to a revision that fails its startup probe.
     gcloud run services replace /tmp/service.yaml --project "$PROJECT" --region "$REGION"
     ;;
   docker)
-    IMAGE="$IMAGE" GIT_SHA="$SHA" SERVICE="$APP-$ENV" docker compose -p "$APP-$ENV" -f compose.yaml up -d --wait
+    python3 scripts/app_env.py "$ENV" compose /tmp/app-env.json
+    IMAGE="$IMAGE" GIT_SHA="$SHA" SERVICE="$APP-$ENV" \
+      docker compose -p "$APP-$ENV" -f compose.yaml -f /tmp/app-env.json up -d --wait
     ;;
   *) echo "unknown target $TARGET" >&2; exit 1 ;;
 esac
