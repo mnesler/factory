@@ -1,4 +1,4 @@
-import { Activity, Brain, Gauge, Inbox, Lightbulb, Plus, Rocket, Siren } from "lucide-react";
+import { Activity, Brain, Gauge, Inbox, Lightbulb, Plus, Rocket, Settings, Siren } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -157,6 +157,22 @@ const TABS: Tab[] = [
     do: ["Follow the links to the issue or the fix. Incidents become issues a person marks ready before Factory fixes them."],
     when: "When something breaks in a live app. Only used with Gitea.",
   },
+  {
+    id: "settings",
+    href: "/settings/",
+    label: "Settings",
+    Icon: Settings,
+    summary: "Choices that apply to every run, starting with which AI models do the work.",
+    see: [
+      <><strong>Models</strong>: the model suites, such as <strong>claude</strong> and <strong>open-weight</strong>, with the model each one uses for every stage.</>,
+      <><strong>What a new run uses now</strong>: the model each stage of a new run will use with the current choice.</>,
+    ],
+    do: [
+      <>Pick a suite to make it the default for every run, including runs started from Gitea issues. Pick <strong>config.toml</strong> to go back to the models set there.</>,
+      <>A single run can still use a different suite: choose it under <strong>Models per stage</strong> on New run.</>,
+    ],
+    when: "When you want to switch all of Factory between Claude and open-weight models, for example to save money.",
+  },
 ];
 
 const STAGES: [string, string][] = [
@@ -190,7 +206,7 @@ export default function HelpPage() {
         <h1 className="text-2xl font-semibold">Guide</h1>
         <p className="text-muted-foreground">
           Factory is a helper that writes and fixes software for you using AI. You describe what you want; it plans the work, does it, and checks
-          it before calling it done. When it gets stuck, it asks you. This guide explains what each tab at the top of the screen is for.
+          it before calling it done. When it gets stuck, it asks you. This guide explains what each page in the menu on the left is for.
         </p>
       </div>
 

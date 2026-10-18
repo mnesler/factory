@@ -15,8 +15,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen">
         <Providers>
-          <Nav />
-          <main className="mx-auto max-w-screen-2xl p-4">{children}</main>
+          <div className="md:flex">
+            <Nav />
+            <main className="mx-auto min-w-0 max-w-screen-2xl flex-1 p-4">{children}</main>
+          </div>
         </Providers>
       </body>
     </html>

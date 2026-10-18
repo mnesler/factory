@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import secrets
 import subprocess
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from dbos import DBOS, SetWorkflowID
 
+from factory.config import SETTINGS_FILE
 from factory.domain.postmortem import overlay_snapshot
 from factory.domain.watchdog import allowed_actions
 from factory.engine import inbox, runtime
@@ -220,6 +223,25 @@ def model_suites() -> list[dict[str, Any]]:
     """The configured model suites; `default` marks the one `[models] suite` applies to every run."""
     models = c().config.models
     return [{"id": name, "models": lineup, "default": name == models.suite} for name, lineup in models.suites.items()]
+
+
+async def set_default_suite(suite: str) -> list[dict[str, Any]]:
+    """Make `suite` the default for every run ("" clears it) and remember it in settings.toml.
+
+    It applies to model calls from now on, including those of running runs that did not pick a suite.
+    """
+    cfg = c().config
+    if suite and suite not in cfg.models.suites:
+        raise ServiceError(f"unknown model suite {suite!r}; choose from {', '.join(cfg.models.suites)}")
+    path = cfg.home / SETTINGS_FILE
+    settings = tomllib.loads(path.read_text()) if path.exists() else {}
+    settings.setdefault("models", {})["suite"] = suite
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(f"[{section}]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items()) + "\n"
+                           for section, values in settings.items()))
+    tmp.replace(path)
+    cfg.models.suite = suite
+    return model_suites()
 
 
 async def list_runs(limit: int = 200) -> list[dict[str, Any]]:
