@@ -153,6 +153,7 @@ class CICfg(BaseModel):
     url: str = "http://drone.localhost"
     timeout: str = "60m"
     required_context: str = "continuous-integration/drone/pr"
+    sonar_url: str = ""  # SonarQube, to explain failed quality gates; token in FACTORY_SONAR_TOKEN
 
 
 class DeliveryCfg(BaseModel):
