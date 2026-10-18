@@ -46,3 +46,11 @@ def test_fidelity_resolution_and_caps():
     low = render("summary:low", h, {"verify.failing_ids": ["a"]})
     assert len(low) <= 600 * 4 and "verify.failing_ids" in low
     assert "N299" in low and "N0:" not in low  # oldest dropped first
+
+
+def test_ci_failure_logs_keep_their_tail():
+    log = "Pulling sonar-scanner-cli\n" * 500 + "==== Why the SonarQube quality gate failed ====\n- Dockerfile:12 [S7031]"
+    out = render("summary:medium", History(goal="g", run_id="r"),
+                 {"ci.failures": [{"step": "sonar-scan", "log": log}]})
+    assert "[sonar-scan]" in out and "Dockerfile:12 [S7031]" in out
+    assert len(out) <= 1_500 * 4

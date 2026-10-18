@@ -30,9 +30,24 @@ def resolve_fidelity(edge_fidelity: str | None, node_fidelity: str | None, graph
     return edge_fidelity or node_fidelity or graph_default or "compact"
 
 
+VALUE_CHARS = 4_000
+
+
 def _value(v: Any) -> str:
     text = v if isinstance(v, str) else json.dumps(v, default=str)
-    return text if len(text) <= 4_000 else text[:4_000] + " ..."
+    return text if len(text) <= VALUE_CHARS else text[:VALUE_CHARS] + " ..."
+
+
+def _ci_failures(failures: list[dict[str, Any]]) -> str:
+    """A failed step's log ends with the error (and Factory's SonarQube report); its head is image pulls and setup."""
+    share = VALUE_CHARS // max(1, len(failures))
+    parts = []
+    for f in failures:
+        log = str(f.get("log", ""))
+        if len(log) > share:
+            log = "... " + log[len(log) - share:]
+        parts.append(f"[{f.get('step')}]\n{log}")
+    return "\n".join(parts)
 
 
 def render(mode: str, hist: History, ctx: Mapping[str, Any]) -> str:
@@ -48,7 +63,8 @@ def render(mode: str, hist: History, ctx: Mapping[str, Any]) -> str:
     values = []
     for key in RESERVED_SHOWN:
         if key in ctx and ctx[key] not in (None, "", [], {}):
-            values.append(f"- {key}: {_value(ctx[key])}")
+            shown = _ci_failures(ctx[key]) if key == "ci.failures" and isinstance(ctx[key], list) else _value(ctx[key])
+            values.append(f"- {key}: {shown}")
     if mode in ("summary:medium", "summary:high", "compact"):
         values += [f"- {k}: {_value(v)}" for k, v in sorted(ctx.items()) if k.startswith("agent.")]
     handoffs = [f"- {h}" for h in hist.handoffs]
