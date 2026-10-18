@@ -138,6 +138,7 @@ export const api = {
   diff: (id: string, a: string, b: string) => request<{ diff: string }>("GET", `/api/runs/${rid(id)}/diff?a=${a}&b=${b}`),
   models: () => request<StageModel[]>("GET", "/api/models"),
   suites: () => request<ModelSuite[]>("GET", "/api/models/suites"),
+  setDefaultSuite: (suite: string) => request<ModelSuite[]>("PUT", "/api/models/suite", { suite }),
   git: (id: string) => request<GitView>("GET", `/api/runs/${rid(id)}/git`),
   file: (id: string, sha: string, path: string) =>
     request<FileAt>("GET", `/api/runs/${rid(id)}/file?sha=${sha}&path=${encodeURIComponent(path)}`),

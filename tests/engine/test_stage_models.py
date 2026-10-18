@@ -49,3 +49,18 @@ async def test_a_run_can_pick_a_model_suite(tmp_home, tmp_path):
         assert {s["id"] for s in service.model_suites()} >= {"claude", "open-weight"}
         with pytest.raises(service.ServiceError, match="unknown model suite"):
             await e.start(repo=str(repo), suite="nope")
+
+
+@pytest.mark.asyncio
+async def test_the_default_suite_is_set_from_the_ui_and_survives_a_restart(tmp_home, tmp_path):
+    from factory.config import load_config
+
+    async with Engine(tmp_home, Script()) as e:
+        suites = await service.set_default_suite("open-weight")
+        assert [s["id"] for s in suites if s["default"]] == ["open-weight"]
+        assert e.c.config.models.slug("implement") == "z-ai/glm-5.2-20260616"  # live, no restart
+        with pytest.raises(service.ServiceError, match="unknown model suite"):
+            await service.set_default_suite("nope")
+        assert load_config(e.c.config.home).models.suite == "open-weight"
+        await service.set_default_suite("")
+        assert load_config(e.c.config.home).models.suite == ""

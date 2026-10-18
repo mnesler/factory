@@ -42,6 +42,10 @@ class RunRequest(BaseModel):
     issue: str | None = None
 
 
+class SuiteRequest(BaseModel):
+    suite: str = ""  # empty clears the default
+
+
 class SteerRequest(BaseModel):
     message: str
     node: str | None = None

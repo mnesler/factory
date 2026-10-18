@@ -72,7 +72,7 @@ def test_guide_covers_every_tab_in_the_nav(daemon, browser):
     nav.get_by_role("link", name="Guide").click()
     page.get_by_role("heading", name="Guide").wait_for()
     tabs = [t.strip() for t in nav.get_by_role("link").all_text_contents() if t.strip() != "Guide"]
-    assert len(tabs) == 8
+    assert len(tabs) == 9
     for tab in tabs:
         section = page.get_by_test_id(f"help-{'new' if tab == 'New run' else tab.lower()}")
         assert section.get_by_role("heading", name=tab).is_visible(), tab
@@ -223,3 +223,29 @@ def test_new_run_picks_a_model_suite(daemon, browser):
     assert page.locator("#model-tier1").get_attribute("placeholder") == "z-ai/glm-5.3-flash-20260826"
     picker.get_by_role("radio", name="claude").click()
     assert page.locator("#model-implement").get_attribute("placeholder") == "anthropic/claude-opus-5.5-20260921"
+
+
+def test_sidebar_menus_and_default_suite_setting(daemon, browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.goto(daemon.url + "/")
+    nav = page.get_by_role("navigation", name="Main")
+    nav.get_by_role("button", name="Learning").click()  # menus fold away
+    assert not nav.get_by_role("link", name="Lessons").is_visible()
+    nav.get_by_role("button", name="Learning").click()
+    nav.get_by_role("link", name="Settings").click()
+    page.get_by_test_id("suite-open-weight").click()
+    page.locator("[data-testid=suite-open-weight][aria-checked=true]").wait_for()
+    assert [s["id"] for s in daemon.call("GET", "/api/models/suites") if s["default"]] == ["open-weight"]
+    page.reload()  # saved on the daemon, not just in the page
+    page.locator("[data-testid=suite-open-weight][aria-checked=true]").wait_for()
+    page.get_by_test_id("suite-config").click()
+    page.locator("[data-testid=suite-config][aria-checked=true]").wait_for()
+    assert not any(s["default"] for s in daemon.call("GET", "/api/models/suites"))
+
+    phone = browser.new_page(viewport={"width": 390, "height": 800})
+    phone.goto(daemon.url + "/")
+    phone_nav = phone.get_by_role("navigation", name="Main")
+    assert not phone_nav.get_by_role("link", name="Queue").is_visible()
+    phone.get_by_role("button", name="Open menu").click()
+    phone_nav.get_by_role("link", name="Queue").click()
+    phone.wait_for_url("**/queue/")

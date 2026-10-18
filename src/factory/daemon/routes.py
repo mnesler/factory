@@ -19,6 +19,7 @@ from factory.daemon.app import (
     RunRequest,
     SteerRequest,
     StopRequest,
+    SuiteRequest,
     get_container,
 )
 from factory.daemon.sse import stream
@@ -169,6 +170,11 @@ async def models() -> list[dict[str, Any]]:
 @router.get("/models/suites")
 async def model_suites() -> list[dict[str, Any]]:
     return service.model_suites()
+
+
+@router.put("/models/suite")
+async def set_default_suite(req: SuiteRequest) -> list[dict[str, Any]]:
+    return await service.set_default_suite(req.suite.strip())
 
 
 @router.get("/graphs/{name}")

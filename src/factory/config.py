@@ -250,12 +250,18 @@ class Config(BaseModel):
         return f"{self.public_url}/runs/?id={quote(run_id, safe='')}"
 
 
+SETTINGS_FILE = "settings.toml"
+
+
 def load_config(home: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     home = (home or factory_home()).expanduser()
     data: dict[str, Any] = {}
     path = home / "config.toml"
     if path.exists():
         data = tomllib.loads(path.read_text())
+    # Choices made in the web UI (Settings) are kept apart from the hand-edited config.toml, and win over it.
+    if (ui := home / SETTINGS_FILE).exists():
+        data = deep_merge(data, tomllib.loads(ui.read_text()))
     if overrides:
         data = deep_merge(data, overrides)
     data["home"] = home
