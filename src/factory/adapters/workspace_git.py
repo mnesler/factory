@@ -6,6 +6,7 @@ only the daemon touches, operated on as `git --git-dir=snap.git --work-tree=work
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -100,12 +101,15 @@ class GitWorkspace:
 
     def _fetch_mirror(self, url: str, key: str) -> Path:
         mirror = self.mirrors_dir / f"{key}.git"
-        if not mirror.exists():
-            mirror.parent.mkdir(parents=True, exist_ok=True)
-            run_git(["clone", "-q", "--mirror", url, str(mirror)])
-        else:
-            run_git(["remote", "set-url", "origin", url], env={"GIT_DIR": str(mirror)})
-            run_git(["fetch", "-q", "--prune", "origin"], env={"GIT_DIR": str(mirror)})
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        # Runs of one repo share its mirror; two fetches at once fail to lock its refs.
+        with open(mirror.with_suffix(".lock"), "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not mirror.exists():
+                run_git(["clone", "-q", "--mirror", url, str(mirror)])
+            else:
+                run_git(["remote", "set-url", "origin", url], env={"GIT_DIR": str(mirror)})
+                run_git(["fetch", "-q", "--prune", "origin"], env={"GIT_DIR": str(mirror)})
         return mirror
 
     def _reset_dirs(self, p: RunPaths) -> None:
