@@ -211,3 +211,15 @@ def test_changes_tab_shows_snapshots_files_and_delivers(daemon, browser, tmp_pat
     assert (repo / "calc.py").exists()
     page.goto(daemon.url + "/")
     page.get_by_test_id("runs-table").get_by_text("Delivered").wait_for()
+
+
+def test_new_run_picks_a_model_suite(daemon, browser):
+    page = browser.new_page()
+    page.goto(daemon.url + "/new")
+    picker = page.get_by_test_id("model-picker")
+    picker.get_by_role("radio", name="open-weight").click()
+    picker.get_by_role("button", name="Models per stage").click()
+    assert page.locator("#model-implement").get_attribute("placeholder") == "z-ai/glm-5.2"
+    assert page.locator("#model-tier1").get_attribute("placeholder") == "z-ai/glm-5.3-flash"
+    picker.get_by_role("radio", name="claude").click()
+    assert page.locator("#model-implement").get_attribute("placeholder") == "anthropic/claude-opus-5.5"

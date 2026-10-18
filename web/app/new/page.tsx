@@ -20,6 +20,7 @@ export default function NewRunPage() {
   const [graph, setGraph] = useState("default");
   const [issue, setIssue] = useState("");
   const [models, setModels] = useState<Record<string, string>>({});
+  const [suite, setSuite] = useState("");
   const [error, setError] = useState<string | null>(null);
   const start = async (body: Record<string, unknown>) => {
     setError(null);
@@ -69,10 +70,10 @@ export default function NewRunPage() {
               <input type="checkbox" checked={approvePlan} onChange={(e) => setApprovePlan(e.target.checked)} /> Approve the plan first
             </label>
           </div>
-          <ModelPicker value={models} onChange={setModels} />
+          <ModelPicker value={models} onChange={setModels} suite={suite} onSuite={setSuite} />
           <Button
             disabled={!goal || (!repo && !newRepo)}
-            onClick={() => start({ goal, graph, approve_plan: approvePlan, models, ...(repo ? { repo } : { new_repo: newRepo }) })}
+            onClick={() => start({ goal, graph, approve_plan: approvePlan, models, ...(suite ? { suite } : {}), ...(repo ? { repo } : { new_repo: newRepo }) })}
           >
             Start run
           </Button>

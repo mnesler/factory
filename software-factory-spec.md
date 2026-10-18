@@ -942,6 +942,7 @@ Graphs other than `default` and `issue` are registered by name and selected with
   ```
 
   Any role can be overridden per run (`factory run --model codergen=<slug>`).
+- **Suites:** a suite is a named lineup of role slugs. Two are built in: `claude` (the defaults above) and `open-weight` (`z-ai/glm-5.2` for coding, `deepseek/deepseek-v4.1-flash` for review, tier 2, triage and post-mortems, `z-ai/glm-5.3-flash` for tier 1). `[models] suite = "open-weight"` makes a suite the default for every run, forge runs included; roles set in `[models]` still win. `[models.suites.<name>]` adds a suite or replaces a built-in one. A standalone run picks one with `factory run --suite <name>` (or the New run page); its models are stored as the run's overrides, and `--model` beats the suite.
 - **Spend:** Factory enforces no budgets. Spend limits are set on the OpenRouter key. Factory records token usage per model request, from the response's usage data, for display only.
 - **Transient errors:** 429 and 5xx responses are retried by the model-request step with exponential backoff (DBOS step retries via `DBOSDurability(model_step_config=...)`, at most 5 attempts). After that Tier 0 raises `provider_unavailable` and the run pauses at Tier 3, as for 402. A human `continue` makes a new model-request step.
 - **Credit exhaustion:** HTTP 402 is not retried. The step reports it, Tier 0 raises `provider_credit`, and the run pauses at Tier 3. When a human resumes, the workflow calls a **new** model-request step; the failed one is not replayed.
@@ -1580,7 +1581,7 @@ Typer; a client of the daemon API. Every command except `serve` and `stack` spaw
 | Command | Behavior |
 |---|---|
 | `factory serve` | Run the daemon in the foreground |
-| `factory run "<goal>" [--repo PATH \| --new-repo NAME \| --greenfield] [--graph NAME] [--approve-plan] [--model ROLE=SLUG] [--sandbox none] [--run-id ID] [--follow]` | Start a standalone run (default repo: the current directory) |
+| `factory run "<goal>" [--repo PATH \| --new-repo NAME \| --greenfield] [--graph NAME] [--approve-plan] [--model ROLE=SLUG] [--suite NAME] [--sandbox none] [--run-id ID] [--follow]` | Start a standalone run (default repo: the current directory) |
 | `factory run --issue OWNER/REPO#N [--follow]` | Queue a forge issue |
 | `factory repos [--create NAME]` | List local repos under `[repos] roots`, or create one |
 | `factory status [RUN_ID]` | Run list, or one run's node states, round and token usage |

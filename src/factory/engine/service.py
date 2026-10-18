@@ -144,8 +144,14 @@ async def start_run(req: dict[str, Any]) -> dict[str, Any]:
     models = {k: v.strip() for k, v in (req.get("models") or {}).items() if v and v.strip()}
     if unknown := sorted(set(models) - set(STAGES)):
         raise ServiceError(f"unknown model stage(s) {', '.join(unknown)}; choose from {', '.join(STAGES)}")
+    if suite := (req.get("suite") or "").strip():
+        suites = cont.config.models.suites
+        if suite not in suites:
+            raise ServiceError(f"unknown model suite {suite!r}; choose from {', '.join(suites)}")
+        # Stored as the run's overrides, so the run keeps its lineup if config changes; per-stage choices win.
+        models = {**{k: v for k, v in suites[suite].items() if k in STAGES}, **models}
     options = {
-        "approve_plan": bool(req.get("approve_plan")), "sandbox": sandbox,
+        "approve_plan": bool(req.get("approve_plan")), "sandbox": sandbox, "suite": suite,
         "greenfield": greenfield and not req.get("new_repo"),
         "branch": f"factory/{run_id}", "start_branch": start_branch, "acceptance_key": run_id,
         "scope": repo_scope(repo if not (greenfield and not req.get("new_repo")) else None, run_id),
@@ -208,6 +214,12 @@ def model_stages(overrides: dict[str, str] | None = None) -> list[dict[str, Any]
     models, o = c().models, overrides or {}
     return [{"id": s, "label": STAGE_LABELS[s], "default": models.model_name(s), "model": models.model_name(s, o),
              "overridden": bool(o.get(s) or (s in CODERGEN_STAGES and o.get("codergen")))} for s in STAGES]
+
+
+def model_suites() -> list[dict[str, Any]]:
+    """The configured model suites; `default` marks the one `[models] suite` applies to every run."""
+    models = c().config.models
+    return [{"id": name, "models": lineup, "default": name == models.suite} for name, lineup in models.suites.items()]
 
 
 async def list_runs(limit: int = 200) -> list[dict[str, Any]]:

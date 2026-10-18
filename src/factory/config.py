@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def factory_home() -> Path:
@@ -47,8 +47,27 @@ class SandboxCfg(BaseModel):
     proxy_image: str = "ubuntu/squid:latest"
 
 
+# Named model lineups. A run picks one with `suite`; `[models] suite` makes one the default for every run, forge runs
+# included. `[models.suites.NAME]` in config.toml adds a suite or replaces a built-in one.
+DEFAULT_SUITES: dict[str, dict[str, str]] = {
+    "claude": {
+        "codergen": "anthropic/claude-opus-5.5", "review": "anthropic/claude-sonnet-5.5",
+        "tier1": "anthropic/claude-haiku-5.5", "tier2": "anthropic/claude-sonnet-5.5",
+        "triage": "anthropic/claude-sonnet-5.5", "postmortem": "anthropic/claude-sonnet-5.5",
+    },
+    # Downloadable weights only; z-ai/glm-5.3 is stronger at the same price but its weights are still gated.
+    "open-weight": {
+        "codergen": "z-ai/glm-5.2", "review": "deepseek/deepseek-v4.1-flash",
+        "tier1": "z-ai/glm-5.3-flash", "tier2": "deepseek/deepseek-v4.1-flash",
+        "triage": "deepseek/deepseek-v4.1-flash", "postmortem": "deepseek/deepseek-v4.1-flash",
+    },
+}
+
+
 class ModelsCfg(BaseModel):
     backend: str = "openrouter"
+    suite: str = ""  # a key of `suites`; its models replace the defaults below, but roles set in config still win
+    suites: dict[str, dict[str, str]] = Field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_SUITES.items()})
     script: str = ""  # scripted backend: "module:function"
     codergen: str = "anthropic/claude-opus-5.5"
     # Per-stage codergen models (Plan, AuthorAcceptance, Implement); empty uses `codergen`.
@@ -62,8 +81,21 @@ class ModelsCfg(BaseModel):
     postmortem: str = "anthropic/claude-sonnet-5.5"
     retry_interval_seconds: float = 2.0
 
+    @field_validator("suites")
+    @classmethod
+    def _keep_builtin_suites(cls, v: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+        return {**{k: dict(m) for k, m in DEFAULT_SUITES.items()}, **v}
+
+    @model_validator(mode="after")
+    def _known_suite(self) -> ModelsCfg:
+        if self.suite and self.suite not in self.suites:
+            raise ValueError(f"unknown model suite {self.suite!r}; choose from {', '.join(self.suites)}")
+        return self
+
     def slug(self, role: str) -> str:
-        return getattr(self, role) or self.codergen
+        set_here = getattr(self, role) if role in self.model_fields_set else ""
+        chosen = set_here or self.suites.get(self.suite, {}).get(role) or getattr(self, role)
+        return chosen or (self.slug("codergen") if role != "codergen" else "")
 
 
 class JudgesCfg(BaseModel):
