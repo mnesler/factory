@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 
@@ -105,6 +107,11 @@ class RowsRepo(Protocol):
     def list(self, **where: Any) -> list[dict[str, Any]]: ...
 
 
+class ModelRequestsRepo(Protocol):
+    def insert(self, row: dict[str, Any], idem_key: str) -> InsertResult: ...
+    def stats(self, since: datetime | None = None) -> list[dict[str, Any]]: ...
+
+
 class IncidentsRepo(Protocol):
     def insert(self, row: dict[str, Any], idem_key: str) -> InsertResult: ...
     def find_open(self, fingerprint: str) -> dict[str, Any] | None: ...
@@ -162,9 +169,11 @@ class Storage(Protocol):
     postmortems: PostmortemsRepo
     lessons: LessonsRepo
     overlays: OverlaysRepo
+    model_requests: ModelRequestsRepo
     blobs: BlobStore
 
     def dbos_system_database_url(self) -> str: ...
+    def saved_model_responses(self) -> Iterator[tuple[str, str, str]]: ...
     def acquire_singleton_lock(self) -> SingletonLock: ...
     def migrate(self) -> None: ...
     def close(self) -> None: ...

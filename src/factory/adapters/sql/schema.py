@@ -313,6 +313,24 @@ prompt_overlays = Table(
     idem(),
 )
 
+# One row per model response: which OpenRouter host served it and how it ended, for spotting bad hosts.
+model_requests = Table(
+    "model_requests", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("run_id", String(255), index=True),
+    Column("role", String(64)),
+    Column("model", String(255), nullable=False),
+    Column("provider", String(128)),
+    Column("finish_reason", String(32)),  # PydanticAI's: stop, length, tool_call, content_filter, error
+    Column("input_tokens", Integer, nullable=False),
+    Column("output_tokens", Integer, nullable=False),
+    Column("cost", Float),  # USD, as billed by OpenRouter
+    Column("duration_ms", Integer),
+    Column("generation_id", String(255)),
+    Column("created_at", UTCDateTime, nullable=False, index=True),
+    idem(),
+)
+
 # Tables whose rows belong to a run: every write also appends a run_events row in the same transaction.
 RUN_TABLES = {
     "runs": "id", "handoffs": "run_id", "watchdog_events": "run_id", "judge_verdicts": "run_id",

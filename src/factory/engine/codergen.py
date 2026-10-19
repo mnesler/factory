@@ -7,7 +7,10 @@ Model requests are DBOS steps (DBOSDurability); every tool call is an explicit D
 from __future__ import annotations
 
 import contextvars
+import logging
 import platform
+import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -41,11 +44,13 @@ from factory.engine.steps import (
 from factory.engine.tier0 import settings as watchdog_settings
 from factory.engine.tier0 import tier0_check
 from factory.engine.tools import TOOL_STEPS
+from factory.telemetry import run_id_for
 
 PROJECT_INSTRUCTIONS_BUDGET = 32 * 1024
 # Factory enforces no request or token budgets (spend is limited in OpenRouter; runaway sessions are caught by
 # Tier 0 and the round cap), so PydanticAI's default 50-request limit is lifted.
 NO_LIMITS = UsageLimits(request_limit=None)
+log = logging.getLogger("factory.codergen")
 _overrides: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("factory_model_overrides",
                                                                                      default=None)
 
@@ -78,6 +83,12 @@ class RoleModel(WrapperModel):
     def wrapped(self, value: Model) -> None:  # WrapperModel's dataclass machinery may assign it
         pass
 
+    async def request(self, messages: Any, model_settings: Any, model_request_parameters: Any) -> ModelResponse:
+        started = time.monotonic()
+        response = await super().request(messages, model_settings, model_request_parameters)
+        await record_model_request(self.role, response, int((time.monotonic() - started) * 1000))
+        return response
+
     @property
     def model_name(self) -> str:
         return f"role:{self.role}"
@@ -85,6 +96,25 @@ class RoleModel(WrapperModel):
     @property
     def system(self) -> str:
         return "factory"
+
+
+async def record_model_request(role: str, response: ModelResponse, duration_ms: int | None) -> None:
+    """One `model_requests` row per response, for the Providers page. Never fails the request: a lost row only
+    thins the stats. Runs inside the model-request step, so a replayed step does not record twice."""
+    details = response.provider_details or {}
+    try:
+        workflow_id = DBOS.workflow_id
+    except Exception:  # outside a workflow
+        workflow_id = None
+    row = {"run_id": run_id_for(workflow_id), "role": role, "model": response.model_name or "",
+           "provider": details.get("downstream_provider"), "finish_reason": response.finish_reason,
+           "input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens,
+           "cost": details.get("cost"), "duration_ms": duration_ms, "generation_id": response.provider_response_id,
+           "created_at": response.timestamp}
+    try:
+        await blocking(c().storage.model_requests.insert, row, response.provider_response_id or uuid.uuid4().hex)
+    except Exception:
+        log.warning("could not record a model request", exc_info=True)
 
 
 def is_transient(exc: BaseException) -> bool:

@@ -7,12 +7,12 @@ import hashlib
 import os
 import socket
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Table, and_, create_engine, event, func, select, text, update
+from sqlalchemy import Table, and_, case, create_engine, event, func, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
@@ -68,10 +68,22 @@ class SqlStorage:
         self.postmortems = PostmortemsRepo(self)
         self.lessons = LessonsRepo(self)
         self.overlays = OverlaysRepo(self)
+        self.model_requests = ModelRequestsRepo(self)
 
     # ---- port surface
     def dbos_system_database_url(self) -> str:
         return self._system_db_url
+
+    def saved_model_responses(self) -> Iterator[tuple[str, str, str]]:
+        """(workflow ID, step name, serialized output) of every model request DBOS saved, for backfilling."""
+        engine = create_engine(self._system_db_url)
+        table = "operation_outputs" if engine.dialect.name == "sqlite" else "dbos.operation_outputs"
+        try:
+            with engine.connect() as conn:
+                yield from conn.execute(text(f"SELECT workflow_uuid, function_name, output FROM {table} "
+                                             "WHERE function_name LIKE '%model.request' AND output IS NOT NULL"))
+        finally:
+            engine.dispose()
 
     def set_publisher(self, publish: Callable[[int], None] | None) -> None:
         self._publish = publish
@@ -619,6 +631,27 @@ class RowsRepo(_Repo):
         q = select(t).order_by(t.c.id)
         for k, v in where.items():
             q = q.where(t.c[k] == v)
+        with self.s.read() as conn:
+            return [_row(r) for r in conn.execute(q)]
+
+
+class ModelRequestsRepo(_Repo):
+    def insert(self, row: dict[str, Any], idem_key: str) -> InsertResult:
+        with Tx(self.s) as conn:
+            return self.s.insert_idempotent(conn, S.model_requests, row, idem_key)
+
+    def stats(self, since: datetime | None = None) -> list[dict[str, Any]]:
+        """Per model and host: requests, how many were cut off at the output limit, tokens, cost, runs, last seen."""
+        t = S.model_requests
+        q = select(t.c.model, t.c.provider, func.count().label("requests"),
+                   func.sum(case((t.c.finish_reason == "length", 1), else_=0)).label("truncated"),
+                   func.sum(case((t.c.finish_reason == "error", 1), else_=0)).label("errors"),
+                   func.sum(t.c.input_tokens).label("input_tokens"), func.sum(t.c.output_tokens).label("output_tokens"),
+                   func.sum(t.c.cost).label("cost"), func.avg(t.c.duration_ms).label("avg_ms"),
+                   func.count(func.distinct(t.c.run_id)).label("runs"), func.max(t.c.created_at).label("last_seen"),
+                   ).group_by(t.c.model, t.c.provider).order_by(t.c.model, func.count().desc())
+        if since is not None:
+            q = q.where(t.c.created_at >= since)
         with self.s.read() as conn:
             return [_row(r) for r in conn.execute(q)]
 

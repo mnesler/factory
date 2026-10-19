@@ -47,13 +47,25 @@ def test_config_suites_add_to_the_builtin_ones():
         ModelsCfg(suite="nope")
 
 
-def test_routing_matches_a_dated_slug_and_config_adds_to_the_builtin_ones():
-    cfg = ModelsCfg.model_validate({"routing": {"x/coder": {"only": ["Acme"]}}})
-    assert cfg.routing_for("z-ai/glm-5.2-20260616")["ignore"] == ["CoreWeave"]
-    assert cfg.routing_for("x/coder") == {"only": ["Acme"]}
-    assert cfg.routing_for("anthropic/claude-opus-5.5-20260921") is None
-    replaced = ModelsCfg.model_validate({"routing": {"z-ai/glm-5.2": {}}})
-    assert replaced.routing_for("z-ai/glm-5.2-20260616") is None  # an empty table turns the default off
+def test_blocked_hosts_become_openrouter_ignore():
+    cfg = ModelsCfg.model_validate({"routing": {"x/coder": {"order": ["Acme"], "ignore": ["Slow"]}},
+                                    "blocked_providers": ["z-ai/glm-5.2@CoreWeave", "x/coder@Bad", "Everywhere"]})
+    assert cfg.routing_for("z-ai/glm-5.2-20260616") == {"ignore": ["CoreWeave", "Everywhere"]}  # dated slug matches
+    assert cfg.routing_for("x/coder") == {"order": ["Acme"], "ignore": ["Slow", "Bad", "Everywhere"]}
+    assert cfg.routing_for("a/other") == {"ignore": ["Everywhere"]}
+    assert ModelsCfg(blocked_providers=[]).routing_for("z-ai/glm-5.2") is None
+    assert ModelsCfg().routing_for("z-ai/glm-5.2") == {"ignore": ["CoreWeave"]}  # the default
+
+
+def test_the_factory_follows_live_config_changes():
+    cfg = ModelsCfg()
+    f = OpenRouterModelFactory(cfg)
+    assert f.model_for("codergen").model_name == "anthropic/claude-opus-5.5"
+    cfg.suite = "open-weight"  # what the Settings page does
+    assert f.model_for("codergen").model_name == "z-ai/glm-5.2-20260616"
+    assert f.model_for("codergen").settings["openrouter_provider"] == {"ignore": ["CoreWeave"]}
+    cfg.blocked_providers = []  # what the Providers page does
+    assert f.model_for("codergen").settings is None
 
 
 async def test_routing_reaches_the_openrouter_request():
@@ -76,4 +88,4 @@ async def test_routing_reaches_the_openrouter_request():
         base_url="https://openrouter.test/api/v1", api_key="k",
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply))))
     await Agent(f.model_for("codergen")).run("hi")
-    assert sent[0]["provider"] == {"order": ["Inceptron", "DigitalOcean", "DeepInfra"], "ignore": ["CoreWeave"]}
+    assert sent[0]["provider"] == {"ignore": ["CoreWeave"]}

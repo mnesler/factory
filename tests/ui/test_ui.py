@@ -72,7 +72,7 @@ def test_guide_covers_every_tab_in_the_nav(daemon, browser):
     nav.get_by_role("link", name="Guide").click()
     page.get_by_role("heading", name="Guide").wait_for()
     tabs = [t.strip() for t in nav.get_by_role("link").all_text_contents() if t.strip() != "Guide"]
-    assert len(tabs) == 9
+    assert len(tabs) == 10
     for tab in tabs:
         section = page.get_by_test_id(f"help-{'new' if tab == 'New run' else tab.lower()}")
         assert section.get_by_role("heading", name=tab).is_visible(), tab
@@ -249,3 +249,18 @@ def test_sidebar_menus_and_default_suite_setting(daemon, browser):
     phone.get_by_role("button", name="Open menu").click()
     phone_nav.get_by_role("link", name="Queue").click()
     phone.wait_for_url("**/queue/")
+
+
+def test_providers_page_blocks_and_unblocks_a_host(daemon, browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.goto(daemon.url + "/")
+    page.get_by_role("navigation", name="Main").get_by_role("link", name="Providers").click()
+    blocked = page.get_by_test_id("blocked-list")
+    blocked.get_by_text("for z-ai/glm-5.2").wait_for()  # the default
+    page.get_by_label("Host to block for every model").fill("SlowHost")
+    page.get_by_role("button", name="Block for every model").click()
+    blocked.get_by_text("SlowHost").wait_for()
+    assert daemon.call("GET", "/api/providers")["blocked"] == ["z-ai/glm-5.2@CoreWeave", "SlowHost"]
+    page.get_by_role("button", name="Unblock SlowHost").click()
+    blocked.get_by_text("SlowHost").wait_for(state="detached")
+    assert daemon.call("GET", "/api/providers")["blocked"] == ["z-ai/glm-5.2@CoreWeave"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 from collections.abc import Callable
 from typing import Any
@@ -37,22 +38,18 @@ class OpenRouterModelFactory:
         return self._provider
 
     def model_for(self, role: str) -> Any:
-        if role not in self._models:
-            self._models[role] = self._model(self.cfg.slug(role))
-        return self._models[role]
+        return self.override_model(self.cfg.slug(role))
 
     def override_model(self, slug: str) -> Any:
-        key = f"override:{slug}"
-        if key not in self._models:
-            self._models[key] = self._model(slug)
-        return self._models[key]
-
-    def _model(self, slug: str) -> Any:
-        from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
-
+        # Keyed by what is sent, so a new default suite or blocked host applies to the next request.
         routing = self.cfg.routing_for(slug)
-        settings = OpenRouterModelSettings(openrouter_provider=routing) if routing else None  # type: ignore[typeddict-item]
-        return OpenRouterModel(slug, provider=self._get_provider(), settings=settings)
+        key = f"{slug} {json.dumps(routing, sort_keys=True)}"
+        if key not in self._models:
+            from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
+
+            settings = OpenRouterModelSettings(openrouter_provider=routing) if routing else None  # type: ignore[typeddict-item]
+            self._models[key] = OpenRouterModel(slug, provider=self._get_provider(), settings=settings)
+        return self._models[key]
 
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
         return resolve_slug(role, overrides, {r: self.cfg.slug(r) for r in (role, "codergen")})

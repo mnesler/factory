@@ -9,13 +9,14 @@ import re
 import secrets
 import subprocess
 import tomllib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dbos import DBOS, SetWorkflowID
+from pydantic_ai.messages import ModelResponse
 
-from factory.config import SETTINGS_FILE
+from factory.config import SETTINGS_FILE, base_slug
 from factory.domain.postmortem import overlay_snapshot
 from factory.domain.watchdog import allowed_actions
 from factory.engine import inbox, runtime
@@ -233,15 +234,90 @@ async def set_default_suite(suite: str) -> list[dict[str, Any]]:
     cfg = c().config
     if suite and suite not in cfg.models.suites:
         raise ServiceError(f"unknown model suite {suite!r}; choose from {', '.join(cfg.models.suites)}")
-    path = cfg.home / SETTINGS_FILE
+    _save_setting("models", "suite", suite)
+    cfg.models.suite = suite
+    return model_suites()
+
+
+def _save_setting(section: str, key: str, value: Any) -> None:
+    """Set one value in settings.toml (the UI's overlay on config.toml), written atomically."""
+    path = c().config.home / SETTINGS_FILE
     settings = tomllib.loads(path.read_text()) if path.exists() else {}
-    settings.setdefault("models", {})["suite"] = suite
+    settings.setdefault(section, {})[key] = value
     tmp = path.with_suffix(".tmp")
     tmp.write_text("".join(f"[{section}]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items()) + "\n"
                            for section, values in settings.items()))
     tmp.replace(path)
-    cfg.models.suite = suite
-    return model_suites()
+
+
+# ---------------------------------------------------------------- providers
+
+
+def _blocked_for(blocked: list[str], model: str, provider: str | None) -> str | None:
+    """The block-list entry that keeps `provider` from serving `model`, if any."""
+    if provider is None:
+        return None
+    return next((b for b in blocked if b in (provider, f"{base_slug(model)}@{provider}")), None)
+
+
+async def provider_stats(days: int | None = None) -> dict[str, Any]:
+    """Model responses per model and OpenRouter host, with the share cut off at the output limit, and the block list."""
+    models = c().config.models
+    since = datetime.now(UTC) - timedelta(days=days) if days else None
+    rows = await blocking(c().storage.model_requests.stats, since)
+    out = []
+    for r in rows:
+        n = r["requests"] or 0
+        out.append({**r, "model": base_slug(r["model"]), "truncated_rate": (r["truncated"] or 0) / n if n else 0.0,
+                    "blocked_by": _blocked_for(models.blocked_providers, r["model"], r["provider"])})
+    return {"rows": out, "blocked": list(models.blocked_providers)}
+
+
+async def set_provider_blocked(provider: str, model: str = "", blocked: bool = True) -> dict[str, Any]:
+    """Block or unblock an OpenRouter host, for one model (`model`, date pin ignored) or every model (`model` empty).
+    Saved in settings.toml and applied to model requests from now on, in running runs too."""
+    provider = provider.strip()
+    if not provider or "@" in provider:
+        raise ServiceError("provider must be a host name such as CoreWeave")
+    entry = f"{base_slug(model.strip())}@{provider}" if model.strip() else provider
+    models = c().config.models
+    current = list(models.blocked_providers)
+    updated = [*current, entry] if blocked and entry not in current else [b for b in current if b != entry or blocked]
+    _save_setting("models", "blocked_providers", updated)
+    models.blocked_providers = updated
+    return await provider_stats()
+
+
+async def backfill_model_requests() -> int:
+    """Record model responses from runs that finished before `model_requests` existed, read from DBOS's saved step
+    outputs. Safe to repeat: rows are keyed by OpenRouter's generation ID. Returns how many rows were added."""
+    return await blocking(_backfill_model_requests)
+
+
+def _backfill_model_requests() -> int:
+    import base64
+    import pickle
+
+    from factory.ports.storage import Inserted
+    from factory.telemetry import run_id_for
+
+    storage = c().storage
+    added = 0
+    for workflow_id, function_name, output in storage.saved_model_responses():
+        try:
+            response = pickle.loads(base64.b64decode(output))  # Factory's own DBOS records
+        except Exception:
+            continue
+        if not isinstance(response, ModelResponse) or not response.provider_response_id:
+            continue
+        details = response.provider_details or {}
+        row = {"run_id": run_id_for(workflow_id), "role": function_name.split("__", 1)[0],
+               "model": response.model_name or "", "provider": details.get("downstream_provider"),
+               "finish_reason": response.finish_reason, "input_tokens": response.usage.input_tokens,
+               "output_tokens": response.usage.output_tokens, "cost": details.get("cost"), "duration_ms": None,
+               "generation_id": response.provider_response_id, "created_at": response.timestamp}
+        added += isinstance(storage.model_requests.insert(row, response.provider_response_id), Inserted)
+    return added
 
 
 async def list_runs(limit: int = 200) -> list[dict[str, Any]]:

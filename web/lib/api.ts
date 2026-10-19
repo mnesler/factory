@@ -42,6 +42,13 @@ export type ForgeRun = { repo: string; issue_number: number; pr_number?: number 
 export type StageModel = { id: string; label: string; default: string; model: string; overridden: boolean };
 export type ModelSuite = { id: string; models: Record<string, string>; default: boolean };
 
+export type ProviderRow = {
+  model: string; provider: string | null; requests: number; truncated: number; truncated_rate: number; errors: number;
+  input_tokens: number; output_tokens: number; cost: number | null; avg_ms: number | null; runs: number;
+  last_seen: string | null; blocked_by: string | null;
+};
+export type ProviderStats = { rows: ProviderRow[]; blocked: string[] };
+
 export type RunDetail = {
   run: Run;
   models?: StageModel[];
@@ -139,6 +146,10 @@ export const api = {
   models: () => request<StageModel[]>("GET", "/api/models"),
   suites: () => request<ModelSuite[]>("GET", "/api/models/suites"),
   setDefaultSuite: (suite: string) => request<ModelSuite[]>("PUT", "/api/models/suite", { suite }),
+  providers: (days?: number) => request<ProviderStats>("GET", `/api/providers${days ? `?days=${days}` : ""}`),
+  setProviderBlocked: (provider: string, model: string, blocked: boolean) =>
+    request<ProviderStats>("PUT", "/api/providers/blocked", { provider, model, blocked }),
+  backfillProviders: () => request<{ added: number }>("POST", "/api/providers/backfill"),
   git: (id: string) => request<GitView>("GET", `/api/runs/${rid(id)}/git`),
   file: (id: string, sha: string, path: string) =>
     request<FileAt>("GET", `/api/runs/${rid(id)}/file?sha=${sha}&path=${encodeURIComponent(path)}`),
