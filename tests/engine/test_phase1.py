@@ -107,7 +107,7 @@ async def test_shell_tamper_first_trip_auto_steers_second_escalates(tmp_home, re
             if script.visit("Implement") == 2:
                 seen_steer.append("modified locked paths" in user_text(m))
             return calls(("shell", {"command": "printf 'def test_add():\\n    assert True\\n' > tests/test_calc.py"}),
-                         ("write_file", {"path": "calc.py", "content": "def add(a, b):\n    return 0\n"}))
+                         ("write_file", {"path": "calc.py", "content": f"def add(a, b):\n    return {script.visit('Implement')}\n"}))
         return outcome(i)
 
     async with Engine(tmp_home, Script(Implement=impl)) as e:
@@ -274,8 +274,8 @@ async def test_provider_429_is_retried_and_402_pauses(tmp_home, repo):
 async def test_round_cap_escalates_and_continue_grants_more(tmp_home, repo):
     def impl(step, m, i, script):
         if step == 0:
-            ok = script.visit("Implement") >= 3
-            return call("write_file", path="calc.py", content=IMPLEMENTATION if ok else "def add(a, b):\n    return 0\n")
+            v = script.visit("Implement")
+            return call("write_file", path="calc.py", content=IMPLEMENTATION if v >= 3 else f"def add(a, b):\n    return {v}\n")
         return outcome(i)
 
     async with Engine(tmp_home, Script(Implement=impl), config={"rounds": {"default": 2}}) as e:
@@ -285,6 +285,30 @@ async def test_round_cap_escalates_and_continue_grants_more(tmp_home, repo):
         await service.resume(rid, "continue", "", pause["pause_id"])
         assert (await e.wait(rid))["status"] == "succeeded"
         assert e.run(rid)["round"] == 3 and e.run(rid)["round_cap"] == 4
+
+
+async def test_implement_that_changes_nothing_is_asked_again_then_pauses(tmp_home, repo):
+    seen = []
+
+    def impl(step, m, i, script):
+        v = script.visit("Implement")
+        if step == 0:
+            seen.append(("still open" in user_text(m), "fix the add" in user_text(m)))
+            if v == 1:
+                return call("write_file", path="calc.py", content="def add(a, b):\n    return 0\n")
+            if v == 4:
+                return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i, notes="already implemented")  # visits 2 and 3 change nothing
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "no_change")
+        assert "changed no files in 2 tries" in pause["summary"] and "Verify: tests.test_calc" in pause["summary"]
+        assert len(e.events(rid, "verify")) == 1  # the unchanged code never went back to Verify
+        await service.resume(rid, "steer", "fix the add function", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert seen == [(False, False), (False, False), (True, False), (False, True)]
+        assert e.run(rid)["round"] == 2
 
 
 async def test_stop_while_waiting_on_a_human(tmp_home, repo):
@@ -299,9 +323,9 @@ async def test_stop_while_waiting_on_a_human(tmp_home, repo):
 async def test_duplicate_human_answer_is_consumed_once(tmp_home, repo):
     from factory.engine import inbox
 
-    def impl(step, m, i):
-        if step == 0:
-            return call("write_file", path="calc.py", content="def add(a, b):\n    return 0\n")
+    def impl(step, m, i, script):
+        if step == 0:  # a different wrong answer each round, so every round changes the code
+            return call("write_file", path="calc.py", content=f"def add(a, b):\n    return -{script.visit('Implement')}\n")
         return outcome(i)
 
     async with Engine(tmp_home, Script(Implement=impl), config={"rounds": {"default": 1}}) as e:

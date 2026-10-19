@@ -331,13 +331,55 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
         state["lock"] = None
     if node.role == "plan":
         return await execute_plan(run_id, graph, node, state, counter)
+    entry_sha = state["sha"]
     res = await run_codergen(run_id, node, state, graph)
+    if node.role == "implement":
+        res = await require_changes(run_id, graph, node, state, counter, res, entry_sha)
     if res.get("aborted"):
         raise Stop(res.get("reason") or "aborted")
     outcome = outcome_from(res)
     if node.role == "author_acceptance" and outcome.status.succeeded:
         state["lock"] = await gate_steps.record_lock(run_id, state["base_sha"], state["sha"], state["acceptance_key"])
     return outcome
+
+
+def open_problems(ctx: dict[str, Any]) -> list[str]:
+    """What the last Verify and Review left for Implement to fix, one line each."""
+    problems = [f"Verify: {f}" for f in ctx.get("verify.failing_ids") or []]
+    if ctx.get("review.decision") == "request_changes":
+        problems += [f"Review ({f.get('path') or 'general'}): {f.get('message', '')}"
+                     for f in ctx.get("review.findings") or [] if f.get("severity") == "blocking"]
+    return problems
+
+
+async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str, Any], counter: PauseCounter,
+                          res: dict[str, Any], entry_sha: str) -> dict[str, Any]:
+    """An Implement round sent back with open problems must change the code. Otherwise Verify and Review see the same
+    SHA again and the run loops to the round cap: tsp-demo-ow M0-4 went eight rounds on one SHA while the model
+    replied "already implemented". Ask once more with the problems spelled out, then ask a human."""
+    problems = open_problems(state["ctx"])
+    tries = 1
+    while not res.get("aborted") and res["sha"] == entry_sha and problems:
+        if tries == 1:
+            state["steering"].append(
+                "Your last turn changed no files, so Verify and Review would see exactly the same code again. These "
+                "problems are still open; fix them by editing files. Commits already on the branch are not proof "
+                "the work is finished.\n" + "\n".join(f"- {p}" for p in problems))
+        else:
+            detail = (f"Implement changed no files in {tries} tries while {len(problems)} problem(s) stay open: "
+                      + "; ".join(problems))[:500]
+            routed = await router_trip(run_id, node.id, "no_change", "no_change", 1, detail,
+                                       {"problems": problems}, state["scope"])
+            answer = await human_pause(run_id, node.id, "no_change", counter, summary=detail, signature="no_change",
+                                       watchdog_event_id=routed["watchdog_event_id"])
+            if answer["action"] == "abort_run":
+                raise Stop(answer.get("message") or "no changes")
+            if answer["action"] == "continue" or not answer.get("message"):
+                return res  # the human accepts the code as it is: on to Verify and Review
+            state["steering"].append(answer["message"])
+        tries += 1
+        res = await run_codergen(run_id, node, state, graph)
+    return res
 
 
 async def execute_plan(run_id: str, graph: Graph, node: Node, state: dict[str, Any],
