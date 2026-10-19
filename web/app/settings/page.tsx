@@ -3,7 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Cpu } from "lucide-react";
 import { useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { api, type ModelSuite } from "@/lib/api";
+import { LimitsLine, baseSlug } from "@/components/token-limits";
+import { api, type ModelLimits, type ModelSuite } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const ROLES: [string, string][] = [
@@ -11,7 +12,9 @@ const ROLES: [string, string][] = [
   ["triage", "Incident triage"], ["postmortem", "Post-mortem"],
 ];
 
-function SuiteCard({ suite, chosen, onPick, busy }: { suite: ModelSuite; chosen: boolean; onPick: () => void; busy: boolean }) {
+function SuiteCard({ suite, chosen, onPick, busy, limits }: {
+  suite: ModelSuite; chosen: boolean; onPick: () => void; busy: boolean; limits: Record<string, ModelLimits>;
+}) {
   return (
     <button
       type="button" role="radio" aria-checked={chosen} disabled={busy} onClick={onPick} data-testid={`suite-${suite.id}`}
@@ -26,6 +29,7 @@ function SuiteCard({ suite, chosen, onPick, busy }: { suite: ModelSuite; chosen:
           <div key={r}>
             <dt className="text-muted-foreground">{label}</dt>
             <dd className="break-all font-mono">{suite.models[r]}</dd>
+            <dd><LimitsLine limits={limits[baseSlug(suite.models[r])]} /></dd>
           </div>
         ))}
       </dl>
@@ -37,6 +41,7 @@ export default function SettingsPage() {
   const qc = useQueryClient();
   const { data: suites = [] } = useQuery({ queryKey: ["model-suites"], queryFn: api.suites });
   const { data: stages = [] } = useQuery({ queryKey: ["models"], queryFn: api.models });
+  const { data: limits = {} } = useQuery({ queryKey: ["model-limits"], queryFn: api.modelLimits, staleTime: 3600_000 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = suites.find((s) => s.default)?.id ?? "";
@@ -62,6 +67,8 @@ export default function SettingsPage() {
             The default model suite for every run, forge runs included. A run can still pick its own suite or per-stage
             models on New run. The change applies to model calls from now on, also in runs already going that did not pick
             a suite. Saved in <span className="font-mono">settings.toml</span> next to config.toml, and kept across restarts.
+            Token limits come from OpenRouter; the output cap can differ by host (hover for each host). Blocked hosts
+            don&apos;t count.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -76,16 +83,17 @@ export default function SettingsPage() {
               </div>
               <p className="text-xs text-muted-foreground">No suite: each stage uses its model from <span className="font-mono">[models]</span> in config.toml.</p>
             </button>
-            {suites.map((s) => <SuiteCard key={s.id} suite={s} chosen={current === s.id} busy={busy} onPick={() => pick(s.id)} />)}
+            {suites.map((s) => <SuiteCard key={s.id} suite={s} chosen={current === s.id} busy={busy} onPick={() => pick(s.id)} limits={limits} />)}
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <div>
             <h3 className="mb-1 text-sm font-medium">What a new run uses now</h3>
             <ul className="grid gap-x-6 gap-y-0.5 text-xs sm:grid-cols-2" data-testid="effective-models">
               {stages.filter((m) => m.id !== "codergen").map((m) => (
-                <li key={m.id} className="flex gap-2">
+                <li key={m.id} className="flex flex-wrap gap-x-2">
                   <span className="w-44 shrink-0 text-muted-foreground">{m.label}</span>
                   <span className="truncate font-mono" title={m.default}>{m.default}</span>
+                  <LimitsLine limits={limits[baseSlug(m.default)]} />
                 </li>
               ))}
             </ul>

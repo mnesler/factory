@@ -173,6 +173,11 @@ async def model_suites() -> list[dict[str, Any]]:
     return service.model_suites()
 
 
+@router.get("/models/limits")
+async def model_limits() -> dict[str, dict[str, Any]]:
+    return await service.model_limits()
+
+
 @router.put("/models/suite")
 async def set_default_suite(req: SuiteRequest) -> list[dict[str, Any]]:
     return await service.set_default_suite(req.suite.strip())

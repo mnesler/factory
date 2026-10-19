@@ -4,26 +4,33 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import os
+import time
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from factory.config import ModelsCfg
+from factory.config import ModelsCfg, base_slug
 from factory.ports.models import CODERGEN_STAGES, resolve_slug
 
 ScriptFn = Callable[[str, list[ModelMessage], AgentInfo], ModelResponse]
+log = logging.getLogger(__name__)
+LIMITS_TTL, LIMITS_RETRY = 3600.0, 300.0  # seconds to keep fetched limits, and to wait after a failed fetch
 
 
 class OpenRouterModelFactory:
     name = "openrouter"
 
-    def __init__(self, cfg: ModelsCfg):
+    def __init__(self, cfg: ModelsCfg, transport: httpx.AsyncBaseTransport | None = None):
         self.cfg = cfg
         self._provider: Any = None
         self._models: dict[str, Any] = {}
+        self._transport = transport  # tests
+        self._limits: dict[str, tuple[float, dict[str, dict[str, int | None]] | None]] = {}
 
     def _get_provider(self) -> Any:
         if self._provider is None:
@@ -54,6 +61,28 @@ class OpenRouterModelFactory:
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
         return resolve_slug(role, overrides, {r: self.cfg.slug(r) for r in (role, "codergen")})
 
+    async def limits(self, slug: str) -> dict[str, dict[str, int | None]] | None:
+        # OpenRouter lists an endpoint per host and variant (fp8, fast, region); each host keeps its largest limits.
+        base = base_slug(slug)
+        expires, hosts = self._limits.get(base, (0.0, None))
+        if time.monotonic() < expires:
+            return hosts
+        try:
+            async with httpx.AsyncClient(transport=self._transport, timeout=10) as client:
+                resp = await client.get(f"https://openrouter.ai/api/v1/models/{base}/endpoints")
+                resp.raise_for_status()
+            hosts = {}
+            for e in resp.json()["data"]["endpoints"]:
+                h = hosts.setdefault(e["provider_name"], {"context": None, "max_output": None})
+                for key, field in (("context", "context_length"), ("max_output", "max_completion_tokens")):
+                    h[key] = max(filter(None, (h[key], e.get(field))), default=None)
+            self._limits[base] = (time.monotonic() + LIMITS_TTL, hosts)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
+            log.warning("could not fetch token limits for %s from OpenRouter: %s", base, e)
+            hosts = None
+            self._limits[base] = (time.monotonic() + LIMITS_RETRY, None)
+        return hosts
+
 
 def load_script(spec: str) -> ScriptFn:
     module, _, attr = spec.partition(":")
@@ -80,6 +109,9 @@ class ScriptedModelFactory:
 
     def override_model(self, slug: str) -> FunctionModel:
         return self.model_for("codergen")
+
+    async def limits(self, slug: str) -> dict[str, dict[str, int | None]] | None:
+        return None
 
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
         configured = {"codergen": "scripted-codergen"}

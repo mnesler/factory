@@ -1,15 +1,16 @@
 "use client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Ban, History, X } from "lucide-react";
+import { Ban, Gauge, History, X } from "lucide-react";
 import { useState } from "react";
 import { DataTable } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect } from "@/components/ui/inputs";
+import { LimitsLine } from "@/components/token-limits";
 import { api, type ProviderRow, type ProviderStats } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { cn, tokens } from "@/lib/utils";
 
 const PERIODS: [string, number | undefined][] = [["All time", undefined], ["Last 7 days", 7], ["Last 24 hours", 1]];
 const num = (v: number | null | undefined) => (v == null ? "—" : v.toLocaleString());
@@ -30,6 +31,7 @@ export default function ProvidersPage() {
   const [message, setMessage] = useState<string | null>(null);
   const days = PERIODS[period][1];
   const { data } = useQuery({ queryKey: ["providers", days], queryFn: () => api.providers(days) });
+  const { data: limits = {} } = useQuery({ queryKey: ["model-limits"], queryFn: api.modelLimits, staleTime: 3600_000 });
 
   const act = async (fn: () => Promise<ProviderStats | { added: number }>) => {
     setBusy(true);
@@ -38,6 +40,7 @@ export default function ProvidersPage() {
       const res = await fn();
       if ("added" in res) setMessage(`Imported ${res.added} responses from past runs.`);
       await qc.invalidateQueries({ queryKey: ["providers"] });
+      await qc.invalidateQueries({ queryKey: ["model-limits"] });
     } catch (e) {
       setMessage((e as Error).message);
     } finally {
@@ -49,6 +52,8 @@ export default function ProvidersPage() {
   const columns: ColumnDef<ProviderRow>[] = [
     { accessorKey: "model", header: "Model", cell: ({ row }) => <span className="font-mono text-xs">{row.original.model}</span> },
     { accessorKey: "provider", header: "Host", cell: ({ row }) => row.original.provider ?? <span className="text-muted-foreground">unknown</span> },
+    { accessorKey: "context", header: "Context", cell: ({ row }) => <span title={num(row.original.context)}>{tokens(row.original.context)}</span> },
+    { accessorKey: "max_output", header: "Max output", cell: ({ row }) => <span title={num(row.original.max_output)}>{tokens(row.original.max_output)}</span> },
     { accessorKey: "requests", header: "Responses", cell: ({ row }) => num(row.original.requests) },
     {
       accessorKey: "truncated_rate", header: "Cut off",
@@ -101,10 +106,44 @@ export default function ProvidersPage() {
         differently from host to host. <strong>Cut off</strong> counts responses that ran into the output-token limit:
         the model kept generating until it was stopped, which usually breaks the tool call and fails the stage. Blocking a
         host tells OpenRouter never to use it for that model; it applies to the next request, in running runs too.
+        <strong> Context</strong> and <strong>Max output</strong> are the host&apos;s token limits as OpenRouter lists them.
       </p>
       {message && <p className="text-sm">{message}</p>}
       <DataTable columns={columns} data={data?.rows ?? []} filterPlaceholder="Filter by model or host…" testId="providers-table"
         empty="No model responses recorded yet. Import past runs to fill this in." />
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base"><Gauge className="size-4" aria-hidden /> Token limits</CardTitle>
+          <CardDescription>
+            For every model a stage or suite uses, from OpenRouter (refreshed hourly). A request whose prompt plus output
+            would pass the context window is refused by the host. The summary leaves out blocked hosts.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-1" data-testid="model-limits">
+          {Object.keys(limits).length === 0 && <span className="text-sm text-muted-foreground">Could not load limits from OpenRouter.</span>}
+          {Object.entries(limits).map(([model, l]) => (
+            <details key={model} className="text-sm">
+              <summary className="cursor-pointer py-0.5">
+                <span className="font-mono text-xs">{model}</span> <span className="text-xs"><LimitsLine limits={l} /></span>
+              </summary>
+              <table className="my-1 ml-4 text-xs">
+                <thead className="text-muted-foreground">
+                  <tr><th className="pr-6 text-left font-normal">Host</th><th className="pr-6 text-right font-normal">Context</th><th className="text-right font-normal">Max output</th></tr>
+                </thead>
+                <tbody>
+                  {l.hosts.map((h) => (
+                    <tr key={h.provider} className={cn(h.blocked_by && "text-muted-foreground line-through")}>
+                      <td className="pr-6">{h.provider}</td>
+                      <td className="pr-6 text-right" title={num(h.context)}>{tokens(h.context)}</td>
+                      <td className="text-right" title={num(h.max_output)}>{tokens(h.max_output)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          ))}
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base"><Ban className="size-4" aria-hidden /> Blocked hosts</CardTitle>
