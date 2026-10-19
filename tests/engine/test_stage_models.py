@@ -64,3 +64,26 @@ async def test_the_default_suite_is_set_from_the_ui_and_survives_a_restart(tmp_h
         assert load_config(e.c.config.home).models.suite == "open-weight"
         await service.set_default_suite("")
         assert load_config(e.c.config.home).models.suite == ""
+
+
+@pytest.mark.asyncio
+async def test_model_responses_are_recorded_and_hosts_can_be_blocked_from_the_ui(tmp_home, tmp_path):
+    from factory.config import load_config
+
+    repo = make_python_repo(tmp_path / "repo")
+    async with Engine(tmp_home, Script()) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        rows = (await service.provider_stats())["rows"]
+        assert rows and sum(r["requests"] for r in rows) >= 3 and all(r["runs"] == 1 for r in rows)
+
+        stats = await service.set_provider_blocked("Bad", "z-ai/glm-5.2-20260616")
+        assert stats["blocked"] == ["z-ai/glm-5.2@CoreWeave", "z-ai/glm-5.2@Bad"]
+        await service.set_provider_blocked("Everywhere")
+        assert e.c.config.models.routing_for("z-ai/glm-5.2")["ignore"] == ["CoreWeave", "Bad", "Everywhere"]  # live
+        assert load_config(e.c.config.home).models.blocked_providers[-1] == "Everywhere"  # survives a restart
+        await service.set_provider_blocked("CoreWeave", "z-ai/glm-5.2", blocked=False)
+        await service.set_provider_blocked("Everywhere", blocked=False)
+        assert (await service.provider_stats())["blocked"] == ["z-ai/glm-5.2@Bad"]
+        with pytest.raises(service.ServiceError, match="host name"):
+            await service.set_provider_blocked("a@b")

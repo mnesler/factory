@@ -46,6 +46,12 @@ class SuiteRequest(BaseModel):
     suite: str = ""  # empty clears the default
 
 
+class ProviderBlockRequest(BaseModel):
+    provider: str
+    model: str = ""  # empty blocks the host for every model
+    blocked: bool = True
+
+
 class SteerRequest(BaseModel):
     message: str
     node: str | None = None

@@ -1,5 +1,7 @@
 """Per-stage model selection: run overrides, then `codergen`, then config (spec Section 10)."""
 
+import json
+
 import pytest
 
 from factory.adapters.models import OpenRouterModelFactory
@@ -43,3 +45,47 @@ def test_config_suites_add_to_the_builtin_ones():
     assert cfg.slug("plan") == "x/coder" and cfg.slug("tier2") == "anthropic/claude-sonnet-5.5"
     with pytest.raises(ValueError, match="unknown model suite 'nope'"):
         ModelsCfg(suite="nope")
+
+
+def test_blocked_hosts_become_openrouter_ignore():
+    cfg = ModelsCfg.model_validate({"routing": {"x/coder": {"order": ["Acme"], "ignore": ["Slow"]}},
+                                    "blocked_providers": ["z-ai/glm-5.2@CoreWeave", "x/coder@Bad", "Everywhere"]})
+    assert cfg.routing_for("z-ai/glm-5.2-20260616") == {"ignore": ["CoreWeave", "Everywhere"]}  # dated slug matches
+    assert cfg.routing_for("x/coder") == {"order": ["Acme"], "ignore": ["Slow", "Bad", "Everywhere"]}
+    assert cfg.routing_for("a/other") == {"ignore": ["Everywhere"]}
+    assert ModelsCfg(blocked_providers=[]).routing_for("z-ai/glm-5.2") is None
+    assert ModelsCfg().routing_for("z-ai/glm-5.2") == {"ignore": ["CoreWeave"]}  # the default
+
+
+def test_the_factory_follows_live_config_changes():
+    cfg = ModelsCfg()
+    f = OpenRouterModelFactory(cfg)
+    assert f.model_for("codergen").model_name == "anthropic/claude-opus-5.5"
+    cfg.suite = "open-weight"  # what the Settings page does
+    assert f.model_for("codergen").model_name == "z-ai/glm-5.2-20260616"
+    assert f.model_for("codergen").settings["openrouter_provider"] == {"ignore": ["CoreWeave"]}
+    cfg.blocked_providers = []  # what the Providers page does
+    assert f.model_for("codergen").settings is None
+
+
+async def test_routing_reaches_the_openrouter_request():
+    import httpx
+    from openai import AsyncOpenAI
+    from pydantic_ai import Agent
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    sent = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "gen-1", "object": "chat.completion", "created": 0, "model": "z-ai/glm-5.2", "provider": "Inceptron",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+
+    f = OpenRouterModelFactory(ModelsCfg(suite="open-weight"))
+    f._provider = OpenRouterProvider(openai_client=AsyncOpenAI(
+        base_url="https://openrouter.test/api/v1", api_key="k",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply))))
+    await Agent(f.model_for("codergen")).run("hi")
+    assert sent[0]["provider"] == {"ignore": ["CoreWeave"]}

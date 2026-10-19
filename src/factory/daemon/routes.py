@@ -14,6 +14,7 @@ from sse_starlette.sse import EventSourceResponse
 from factory.container import Container
 from factory.daemon.app import (
     ApplyRequest,
+    ProviderBlockRequest,
     RepoCreate,
     ResumeRequest,
     RunRequest,
@@ -175,6 +176,21 @@ async def model_suites() -> list[dict[str, Any]]:
 @router.put("/models/suite")
 async def set_default_suite(req: SuiteRequest) -> list[dict[str, Any]]:
     return await service.set_default_suite(req.suite.strip())
+
+
+@router.get("/providers")
+async def providers(days: int | None = None) -> dict[str, Any]:
+    return await service.provider_stats(days)
+
+
+@router.put("/providers/blocked")
+async def set_provider_blocked(req: ProviderBlockRequest) -> dict[str, Any]:
+    return await service.set_provider_blocked(req.provider, req.model, req.blocked)
+
+
+@router.post("/providers/backfill")
+async def backfill_providers() -> dict[str, int]:
+    return {"added": await service.backfill_model_requests()}
 
 
 @router.get("/graphs/{name}")

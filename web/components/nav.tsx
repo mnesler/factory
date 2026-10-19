@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Activity, BookOpen, Brain, ChevronDown, Factory, Gauge, Inbox, Lightbulb, Menu, Plus, Rocket, Settings, Siren, X,
+  Activity, BookOpen, Brain, ChevronDown, Factory, Gauge, Inbox, Lightbulb, Menu, Plus, Rocket, Server, Settings, Siren, X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -32,6 +32,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { href: "/memory/", label: "Memory", Icon: Brain },
       { href: "/lessons/", label: "Lessons", Icon: Lightbulb },
       { href: "/calibration/", label: "Calibration", Icon: Gauge },
+      { href: "/providers/", label: "Providers", Icon: Server },
     ],
   },
 ];

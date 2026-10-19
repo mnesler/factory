@@ -64,6 +64,12 @@ DEFAULT_SUITES: dict[str, dict[str, str]] = {
     },
 }
 
+# Hosts OpenRouter must not use: "Provider" for every model, "model@Provider" for one (slug without its date pin).
+# In the October tsp-demo runs CoreWeave sent 7 of 136 GLM 5.2 responses to the 131,072-token output ceiling, cutting
+# off the tool call; the other hosts sent none in 127.
+DEFAULT_BLOCKED_PROVIDERS = ["z-ai/glm-5.2@CoreWeave"]
+_DATE_PIN = re.compile(r"-\d{8}$")
+
 
 class ModelsCfg(BaseModel):
     backend: str = "openrouter"
@@ -81,6 +87,10 @@ class ModelsCfg(BaseModel):
     triage: str = "anthropic/claude-sonnet-5.5"
     postmortem: str = "anthropic/claude-sonnet-5.5"
     retry_interval_seconds: float = 2.0
+    # OpenRouter host routing per model, keyed by slug without its date pin: OpenRouter's `provider` object (order,
+    # only, allow_fallbacks, ...: https://openrouter.ai/docs/features/provider-routing).
+    routing: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    blocked_providers: list[str] = Field(default_factory=lambda: list(DEFAULT_BLOCKED_PROVIDERS))
 
     @field_validator("suites")
     @classmethod
@@ -97,6 +107,22 @@ class ModelsCfg(BaseModel):
         set_here = getattr(self, role) if role in self.model_fields_set else ""
         chosen = set_here or self.suites.get(self.suite, {}).get(role) or getattr(self, role)
         return chosen or (self.slug("codergen") if role != "codergen" else "")
+
+    def routing_for(self, slug: str) -> dict[str, Any] | None:
+        """OpenRouter's `provider` object for a model: its `routing` entry (matched on the slug, then on the slug
+        without its date pin) with the blocked hosts added to `ignore`. None when there is nothing to send."""
+        base = base_slug(slug)
+        routing = dict(self.routing.get(slug) or self.routing.get(base) or {})
+        blocked = [b.split("@", 1)[-1] for b in self.blocked_providers if "@" not in b or b.split("@", 1)[0] == base]
+        ignore = list(dict.fromkeys([*routing.get("ignore", []), *blocked]))
+        if ignore:
+            routing["ignore"] = ignore
+        return routing or None
+
+
+def base_slug(slug: str) -> str:
+    """A model slug without its date pin: `z-ai/glm-5.2-20260616` -> `z-ai/glm-5.2`."""
+    return _DATE_PIN.sub("", slug)
 
 
 class JudgesCfg(BaseModel):

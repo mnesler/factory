@@ -1,4 +1,4 @@
-import { Activity, Brain, Gauge, Inbox, Lightbulb, Plus, Rocket, Settings, Siren } from "lucide-react";
+import { Activity, Brain, Gauge, Inbox, Lightbulb, Plus, Rocket, Server, Settings, Siren } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -127,6 +127,25 @@ const TABS: Tab[] = [
       "Nothing to click. Use it to judge whether the automatic decisions can be trusted. Changing the thresholds is a settings change for whoever runs Factory.",
     ],
     when: "Occasionally, or if Factory is asking you too often (or not often enough).",
+  },
+  {
+    id: "providers",
+    href: "/providers/",
+    label: "Providers",
+    Icon: Server,
+    summary:
+      "How each AI model behaved on each company that runs it. Factory buys AI through OpenRouter, which sends every request to one of several hosting companies, and the same model can work well on one and badly on another.",
+    see: [
+      <><strong>Model</strong> and <strong>Host</strong>: the AI model, and the company that answered.</>,
+      <><strong>Cut off</strong>: answers that ran on until they hit the length limit. The AI got stuck repeating itself, and the step usually fails. Anything above zero is worth a look.</>,
+      <><strong>Cost</strong>, <strong>Runs</strong> and <strong>Last used</strong>: what that host has cost, in how many runs, and when it last answered.</>,
+      <><strong>Blocked hosts</strong>: the companies Factory tells OpenRouter never to use.</>,
+    ],
+    do: [
+      <><strong>Block</strong> a host for one model from its row, or for every model from the box at the bottom. <strong>Unblock</strong> undoes it. It takes effect on the next request, also in runs already going.</>,
+      <><strong>Import past runs</strong> fills the table from runs that finished before this page existed. It is safe to press more than once.</>,
+    ],
+    when: "When runs on a model keep failing for reasons that make no sense, or to compare what models cost.",
   },
   {
     id: "releases",
