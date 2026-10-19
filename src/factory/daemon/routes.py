@@ -15,6 +15,7 @@ from factory.container import Container
 from factory.daemon.app import (
     ApplyRequest,
     ProviderBlockRequest,
+    ProviderPinRequest,
     RepoCreate,
     ResumeRequest,
     RunRequest,
@@ -191,6 +192,11 @@ async def providers(days: int | None = None) -> dict[str, Any]:
 @router.put("/providers/blocked")
 async def set_provider_blocked(req: ProviderBlockRequest) -> dict[str, Any]:
     return await service.set_provider_blocked(req.provider, req.model, req.blocked)
+
+
+@router.put("/providers/pinned")
+async def set_provider_pinned(req: ProviderPinRequest) -> dict[str, Any]:
+    return await service.set_provider_pinned(req.provider, req.model, req.pinned)
 
 
 @router.post("/providers/backfill")

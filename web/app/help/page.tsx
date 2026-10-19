@@ -137,7 +137,7 @@ const TABS: Tab[] = [
       "How each AI model behaved on each company that runs it. Factory buys AI through OpenRouter, which sends every request to one of several hosting companies, and the same model can work well on one and badly on another.",
     see: [
       <><strong>Model</strong> and <strong>Host</strong>: the AI model, and the company that answered.</>,
-      <><strong>Cut off</strong>: answers that ran on until they hit the length limit. The AI got stuck repeating itself, and the step usually fails. Anything above zero is worth a look.</>,
+      <><strong>Cut off</strong>: answers that ran on until they hit the length limit. The AI got stuck repeating itself. Factory throws such an answer away and asks again, so the step only fails if it happens three times in a row. Anything above zero is worth a look.</>,
       <><strong>Cost</strong>, <strong>Runs</strong> and <strong>Last used</strong>: what that host has cost, in how many runs, and when it last answered.</>,
       <><strong>Context</strong> and <strong>Max output</strong>: how much text, in tokens, that host lets the AI read and write in one request. A step that grows past the context is refused.</>,
       <><strong>Token limits</strong>: those limits for every model Factory is set to use, with each host listed when you open a model. Settings shows them too.</>,
@@ -145,6 +145,7 @@ const TABS: Tab[] = [
     ],
     do: [
       <><strong>Block</strong> a host for one model from its row, or for every model from the box at the bottom. <strong>Unblock</strong> undoes it. It takes effect on the next request, also in runs already going.</>,
+      <><strong>Pin</strong> a host for a model to send that model&apos;s requests only to the hosts you pinned, for example the ones with no cut-off answers. <strong>Unpin</strong> undoes it.</>,
       <><strong>Import past runs</strong> fills the table from runs that finished before this page existed. It is safe to press more than once.</>,
     ],
     when: "When runs on a model keep failing for reasons that make no sense, or to compare what models cost.",

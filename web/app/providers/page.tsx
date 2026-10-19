@@ -1,7 +1,7 @@
 "use client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Ban, Gauge, History, X } from "lucide-react";
+import { Ban, Gauge, History, Pin, X } from "lucide-react";
 import { useState } from "react";
 import { DataTable } from "@/components/data-table";
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +48,8 @@ export default function ProvidersPage() {
     }
   };
   const block = (provider: string, model: string, blocked: boolean) => act(() => api.setProviderBlocked(provider, model, blocked));
+  const pin = (provider: string, model: string, pinned: boolean) => act(() => api.setProviderPinned(provider, model, pinned));
+  const cap = data?.max_output;
 
   const columns: ColumnDef<ProviderRow>[] = [
     { accessorKey: "model", header: "Model", cell: ({ row }) => <span className="font-mono text-xs">{row.original.model}</span> },
@@ -59,7 +61,8 @@ export default function ProvidersPage() {
       accessorKey: "truncated_rate", header: "Cut off",
       cell: ({ row }) => {
         const r = row.original;
-        return <span className={cn(r.truncated > 0 && "font-medium text-destructive")} title="Responses that ran into the output-token limit">
+        return <span className={cn(r.truncated > 0 && "font-medium text-destructive")}
+          title="Responses that ran into the output-token limit: stopped for length, or as long as the cap, whatever the host reported">
           {r.truncated} ({pct(r.truncated_rate)})
         </span>;
       },
@@ -83,8 +86,24 @@ export default function ProvidersPage() {
             </div>
           );
         }
-        return <Button size="sm" variant="outline" disabled={busy} onClick={() => block(r.provider!, r.model, true)}
-          data-testid={`block-${r.model}-${r.provider}`}>Block</Button>;
+        return (
+          <div className="flex items-center gap-2">
+            {r.pinned ? (
+              <>
+                <Badge><Pin aria-hidden /> Pinned</Badge>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => pin(r.provider!, r.model, false)}>Unpin</Button>
+              </>
+            ) : (
+              <>
+                {r.unpinned && <span className="text-xs text-muted-foreground" title="Other hosts are pinned for this model, so requests don't go here">Not used</span>}
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => pin(r.provider!, r.model, true)}
+                  data-testid={`pin-${r.model}-${r.provider}`}>Pin</Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => block(r.provider!, r.model, true)}
+                  data-testid={`block-${r.model}-${r.provider}`}>Block</Button>
+              </>
+            )}
+          </div>
+        );
       },
     },
   ];
@@ -106,7 +125,10 @@ export default function ProvidersPage() {
         differently from host to host. <strong>Cut off</strong> counts responses that ran into the output-token limit:
         the model kept generating until it was stopped, which usually breaks the tool call and fails the stage. Blocking a
         host tells OpenRouter never to use it for that model; it applies to the next request, in running runs too.
-        <strong> Context</strong> and <strong>Max output</strong> are the host&apos;s token limits as OpenRouter lists them.
+        <strong> Pinning</strong> hosts for a model sends its requests only to them. <strong>Context</strong> and{" "}
+        <strong>Max output</strong> are the host&apos;s token limits as OpenRouter lists them. Factory itself caps each
+        response at {cap ? `${cap.toLocaleString()} tokens` : "a set number of tokens"} (<span className="font-mono">[models] max_output</span>):
+        a cut-off response is dropped and asked for again, once more at the cap and then at the host&apos;s own limit.
       </p>
       {message && <p className="text-sm">{message}</p>}
       <DataTable columns={columns} data={data?.rows ?? []} filterPlaceholder="Filter by model or host…" testId="providers-table"
@@ -116,7 +138,8 @@ export default function ProvidersPage() {
           <CardTitle className="flex items-center gap-2 text-base"><Gauge className="size-4" aria-hidden /> Token limits</CardTitle>
           <CardDescription>
             For every model a stage or suite uses, from OpenRouter (refreshed hourly). A request whose prompt plus output
-            would pass the context window is refused by the host. The summary leaves out blocked hosts.
+            would pass the context window is refused by the host. The summary counts only hosts requests can go to: not
+            blocked, and pinned if the model has pins.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-1" data-testid="model-limits">
@@ -132,8 +155,9 @@ export default function ProvidersPage() {
                 </thead>
                 <tbody>
                   {l.hosts.map((h) => (
-                    <tr key={h.provider} className={cn(h.blocked_by && "text-muted-foreground line-through")}>
-                      <td className="pr-6">{h.provider}</td>
+                    <tr key={h.provider} className={cn(h.blocked_by && "text-muted-foreground line-through",
+                      !h.blocked_by && !h.pinned && l.hosts.some((x) => x.pinned) && "text-muted-foreground")}>
+                      <td className="pr-6">{h.provider}{h.pinned && <Pin className="ml-1 inline size-3" aria-label="pinned" />}</td>
                       <td className="pr-6 text-right" title={num(h.context)}>{tokens(h.context)}</td>
                       <td className="text-right" title={num(h.max_output)}>{tokens(h.max_output)}</td>
                     </tr>
@@ -146,10 +170,10 @@ export default function ProvidersPage() {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base"><Ban className="size-4" aria-hidden /> Blocked hosts</CardTitle>
+          <CardTitle className="flex items-center gap-2 text-base"><Ban className="size-4" aria-hidden /> Blocked and pinned hosts</CardTitle>
           <CardDescription>
-            Saved as <span className="font-mono">blocked_providers</span> in settings.toml. A host blocked for every model is
-            skipped for all of them; use the table to block a host for one model.
+            Saved as <span className="font-mono">blocked_providers</span> and <span className="font-mono">pinned_providers</span> in
+            settings.toml. A host blocked for every model is skipped for all of them; use the table to block or pin a host for one model.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -162,6 +186,20 @@ export default function ProvidersPage() {
                   {e.provider}
                   <span className="text-muted-foreground">{e.model ? `for ${e.model}` : "for every model"}</span>
                   <button type="button" disabled={busy} onClick={() => block(e.provider, e.model, false)} aria-label={`Unblock ${entry}`}
+                    className="rounded hover:bg-accent"><X aria-hidden /></button>
+                </Badge>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap gap-2" data-testid="pinned-list">
+            {(data?.pinned ?? []).length === 0 && <span className="text-sm text-muted-foreground">Nothing pinned: OpenRouter picks among the hosts not blocked.</span>}
+            {(data?.pinned ?? []).map((entry) => {
+              const e = parseEntry(entry);
+              return (
+                <Badge key={entry} variant="outline" className="py-1">
+                  <Pin aria-hidden /> {e.provider}
+                  <span className="text-muted-foreground">for {e.model}</span>
+                  <button type="button" disabled={busy} onClick={() => pin(e.provider, e.model, false)} aria-label={`Unpin ${entry}`}
                     className="rounded hover:bg-accent"><X aria-hidden /></button>
                 </Badge>
               );

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart
 
 from factory.engine import service
 from factory.testing import make_python_repo
@@ -113,3 +114,70 @@ async def test_token_limits_skip_blocked_hosts_and_reach_the_providers_table(tmp
                                           "gen-novita")
         row = next(r for r in (await service.provider_stats())["rows"] if r["provider"] == "Novita")
         assert (row["context"], row["max_output"]) == (1048576, 131072)
+
+
+def _runaway() -> ModelResponse:
+    return ModelResponse(parts=[TextPart("again " * 50)], finish_reason="length")
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_response_is_dropped_and_the_request_repeated(tmp_home, tmp_path):
+    from factory.testing import plan_response
+
+    seen = []
+
+    def plan(step, messages, info):
+        seen.append((len(messages), (info.model_settings or {}).get("max_tokens")))
+        return _runaway() if len(seen) == 1 else plan_response(info)
+
+    repo = make_python_repo(tmp_path / "repo")
+    async with Engine(tmp_home, Script(Plan=plan)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert seen[0] == seen[1] == (seen[0][0], 32768)  # same conversation, cut-off response not kept, capped
+        rows = (await service.provider_stats())["rows"]
+        assert sum(r["truncated"] for r in rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_three_cut_off_responses_fail_the_stage(tmp_home, tmp_path):
+    caps = []
+
+    def plan(step, messages, info):
+        caps.append((info.model_settings or {}).get("max_tokens"))
+        return _runaway()
+
+    repo = make_python_repo(tmp_path / "repo")
+    async with Engine(tmp_home, Script(Plan=plan)) as e:
+        e.c.config.models.max_output_by_model["scripted-codergen"] = 1000
+        rid = await e.start(repo=str(repo))
+        run = await e.wait(rid)
+        assert run["status"] == "failed" and "cut off at the output limit (1,000, 1,000, the host's cap" in run["reason"]
+        assert caps[:3] == [1000, 1000, None]
+
+
+@pytest.mark.asyncio
+async def test_hosts_can_be_pinned_and_old_runaways_count_as_cut_off(tmp_home, tmp_path):
+    from factory.config import load_config
+
+    async with Engine(tmp_home, Script()) as e:
+        insert = e.c.storage.model_requests.insert
+        base = {"role": "codergen", "model": "z-ai/glm-5.2-20260616", "input_tokens": 1}
+        # Before caps: Wafer called a 131K runaway a tool call. After: a response at its 32K cap.
+        insert({**base, "provider": "Wafer", "finish_reason": "tool_call", "output_tokens": 131072}, "a")
+        insert({**base, "provider": "Wafer", "finish_reason": "tool_call", "output_tokens": 19692}, "b")
+        insert({**base, "provider": "Inceptron", "finish_reason": "tool_call", "output_tokens": 32768,
+                "max_output": 32768}, "c")
+        insert({**base, "provider": "Inceptron", "finish_reason": "stop", "output_tokens": 900, "max_output": 32768}, "d")
+
+        stats = await service.set_provider_pinned("Inceptron", "z-ai/glm-5.2-20260616")
+        rows = {r["provider"]: r for r in stats["rows"]}
+        assert (rows["Wafer"]["truncated"], rows["Inceptron"]["truncated"]) == (1, 1)
+        assert rows["Inceptron"]["pinned"] and rows["Wafer"]["unpinned"] and not rows["Wafer"]["pinned"]
+        assert stats["pinned"] == ["z-ai/glm-5.2@Inceptron"] and stats["max_output"] == 32768
+        assert e.c.config.models.routing_for("z-ai/glm-5.2")["only"] == ["Inceptron"]  # live
+        assert load_config(e.c.config.home).models.pinned_providers == ["z-ai/glm-5.2@Inceptron"]  # saved
+        await service.set_provider_pinned("Inceptron", "z-ai/glm-5.2", pinned=False)
+        assert "only" not in e.c.config.models.routing_for("z-ai/glm-5.2")
+        with pytest.raises(service.ServiceError, match="for one model"):
+            await service.set_provider_pinned("Inceptron", "")

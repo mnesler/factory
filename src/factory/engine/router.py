@@ -349,6 +349,8 @@ async def execute_plan(run_id: str, graph: Graph, node: Node, state: dict[str, A
         res = await run_codergen(run_id, node, state, graph, extra)
         if res.get("aborted"):
             raise Stop(res.get("reason") or "aborted")
+        if res.get("kind") != "plan":  # the model misbehaved: a FAIL outcome, not a plan
+            return outcome_from(res)
         plan = PlanOutput.model_validate(res["output"])
         diffs = criteria_differences(plan, human) if human else []
         if not diffs:

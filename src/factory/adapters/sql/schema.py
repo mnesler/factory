@@ -324,6 +324,7 @@ model_requests = Table(
     Column("finish_reason", String(32)),  # PydanticAI's: stop, length, tool_call, content_filter, error
     Column("input_tokens", Integer, nullable=False),
     Column("output_tokens", Integer, nullable=False),
+    Column("max_output", Integer),  # the output cap that applied: the one sent, else the host's; null before caps
     Column("cost", Float),  # USD, as billed by OpenRouter
     Column("duration_ms", Integer),
     Column("generation_id", String(255)),
