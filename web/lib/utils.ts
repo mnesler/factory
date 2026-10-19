@@ -23,6 +23,14 @@ export function runHref(id: string) {
   return `/runs/?id=${encodeURIComponent(id)}`;
 }
 
+/** Local date and time, e.g. "Oct 18, 9:29 PM"; the year is added when it is not this year. */
+export function dateTime(at?: string | null) {
+  if (!at) return "";
+  const d = new Date(at);
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return d.toLocaleString(undefined, { year, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
 export function ago(at?: string | null) {
   if (!at) return "";
   const s = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 1000));
