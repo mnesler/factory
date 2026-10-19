@@ -68,6 +68,9 @@ DEFAULT_SUITES: dict[str, dict[str, str]] = {
 # In the October tsp-demo runs CoreWeave sent 7 of 136 GLM 5.2 responses to the 131,072-token output ceiling, cutting
 # off the tool call; the other hosts sent none in 127.
 DEFAULT_BLOCKED_PROVIDERS = ["z-ai/glm-5.2@CoreWeave"]
+# Output tokens a model may write in one response. In 1,000+ recorded responses the longest real one was 19.7K; every
+# longer one was the model stuck repeating itself until the host's cap (65K or 131K) stopped it.
+DEFAULT_MAX_OUTPUT = 32768
 _DATE_PIN = re.compile(r"-\d{8}$")
 
 
@@ -91,6 +94,11 @@ class ModelsCfg(BaseModel):
     # only, allow_fallbacks, ...: https://openrouter.ai/docs/features/provider-routing).
     routing: dict[str, dict[str, Any]] = Field(default_factory=dict)
     blocked_providers: list[str] = Field(default_factory=lambda: list(DEFAULT_BLOCKED_PROVIDERS))
+    # "model@Provider": once a model has pins, only its pinned hosts serve it (OpenRouter's `only`).
+    pinned_providers: list[str] = Field(default_factory=list)
+    # A response cut off at the cap is retried once at the cap, then once with the host's own cap (see RoleModel).
+    max_output: int = DEFAULT_MAX_OUTPUT
+    max_output_by_model: dict[str, int] = Field(default_factory=dict)  # keyed like `routing`
 
     @field_validator("suites")
     @classmethod
@@ -108,16 +116,26 @@ class ModelsCfg(BaseModel):
         chosen = set_here or self.suites.get(self.suite, {}).get(role) or getattr(self, role)
         return chosen or (self.slug("codergen") if role != "codergen" else "")
 
+    def max_output_for(self, slug: str) -> int:
+        return self.max_output_by_model.get(slug) or self.max_output_by_model.get(base_slug(slug)) or self.max_output
+
     def routing_for(self, slug: str) -> dict[str, Any] | None:
         """OpenRouter's `provider` object for a model: its `routing` entry (matched on the slug, then on the slug
-        without its date pin) with the blocked hosts added to `ignore`. None when there is nothing to send."""
+        without its date pin) with the blocked hosts added to `ignore` and the pinned ones to `only`. None when there
+        is nothing to send."""
         base = base_slug(slug)
         routing = dict(self.routing.get(slug) or self.routing.get(base) or {})
         blocked = [b.split("@", 1)[-1] for b in self.blocked_providers if "@" not in b or b.split("@", 1)[0] == base]
         ignore = list(dict.fromkeys([*routing.get("ignore", []), *blocked]))
         if ignore:
             routing["ignore"] = ignore
+        if pinned := self.pinned_for(base):
+            routing["only"] = list(dict.fromkeys([*routing.get("only", []), *pinned]))
         return routing or None
+
+    def pinned_for(self, slug: str) -> list[str]:
+        base = base_slug(slug)
+        return [p.split("@", 1)[1] for p in self.pinned_providers if p.split("@", 1)[0] == base]
 
 
 def base_slug(slug: str) -> str:

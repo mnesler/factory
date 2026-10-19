@@ -12,11 +12,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Table, and_, case, create_engine, event, func, select, text, update
+from sqlalchemy import Table, and_, case, create_engine, event, func, or_, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
 from factory.adapters.sql import schema as S
+from factory.config import DEFAULT_MAX_OUTPUT
 from factory.ports.storage import AlreadyPresent, Inserted, InsertResult, LockHeld
 
 MIGRATIONS = Path(__file__).parent / "migrations"
@@ -641,10 +642,15 @@ class ModelRequestsRepo(_Repo):
             return self.s.insert_idempotent(conn, S.model_requests, row, idem_key)
 
     def stats(self, since: datetime | None = None) -> list[dict[str, Any]]:
-        """Per model and host: requests, how many were cut off at the output limit, tokens, cost, runs, last seen."""
+        """Per model and host: requests, how many were cut off at the output limit, tokens, cost, runs, last seen.
+
+        Cut off means finish reason `length` or output reaching the cap: some hosts (Wafer) report `tool_call` for a
+        response stopped at the cap. Rows from before caps count from DEFAULT_MAX_OUTPUT, which no real one reached."""
         t = S.model_requests
+        cut_off = or_(t.c.finish_reason == "length",
+                      t.c.output_tokens >= func.coalesce(t.c.max_output, DEFAULT_MAX_OUTPUT))
         q = select(t.c.model, t.c.provider, func.count().label("requests"),
-                   func.sum(case((t.c.finish_reason == "length", 1), else_=0)).label("truncated"),
+                   func.sum(case((cut_off, 1), else_=0)).label("truncated"),
                    func.sum(case((t.c.finish_reason == "error", 1), else_=0)).label("errors"),
                    func.sum(t.c.input_tokens).label("input_tokens"), func.sum(t.c.output_tokens).label("output_tokens"),
                    func.sum(t.c.cost).label("cost"), func.avg(t.c.duration_ms).label("avg_ms"),

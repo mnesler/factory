@@ -231,16 +231,18 @@ def configured_models() -> list[str]:
 
 async def model_limits(slugs: list[str] | None = None) -> dict[str, dict[str, Any]]:
     """Token limits per model (date pin ignored), from OpenRouter: per host, and the context window and output cap
-    range over the hosts not blocked. Models OpenRouter could not tell us about are left out."""
+    range over the hosts requests can go to (not blocked; pinned, if the model has pins). Models OpenRouter could not
+    tell us about are left out."""
     models = c().config.models
     bases = list(dict.fromkeys(base_slug(s) for s in (configured_models() if slugs is None else slugs) if s))
     out: dict[str, dict[str, Any]] = {}
     for base, hosts in zip(bases, await asyncio.gather(*(c().models.limits(b) for b in bases)), strict=True):
         if not hosts:
             continue
-        blocked = models.blocked_providers
-        rows = [{"provider": h, **v, "blocked_by": _blocked_for(blocked, base, h)} for h, v in hosts.items()]
-        usable = [r for r in rows if not r["blocked_by"]] or rows
+        blocked, pinned = models.blocked_providers, models.pinned_for(base)
+        rows = [{"provider": h, **v, "blocked_by": _blocked_for(blocked, base, h), "pinned": h in pinned}
+                for h, v in hosts.items()]
+        usable = [r for r in rows if not r["blocked_by"] and (r["pinned"] or not pinned)] or rows
         ctx = [r["context"] for r in usable if r["context"]]
         cap = [r["max_output"] for r in usable if r["max_output"]]
         out[base] = {"context": max(ctx, default=None), "max_output_min": min(cap, default=None),
@@ -299,10 +301,13 @@ async def provider_stats(days: int | None = None) -> dict[str, Any]:
         n = r["requests"] or 0
         hosts = limits.get(base_slug(r["model"]), {}).get("hosts", [])
         host = next((h for h in hosts if h["provider"] == r["provider"]), {})
+        pinned = models.pinned_for(r["model"])
         out.append({**r, "model": base_slug(r["model"]), "truncated_rate": (r["truncated"] or 0) / n if n else 0.0,
                     "blocked_by": _blocked_for(models.blocked_providers, r["model"], r["provider"]),
+                    "pinned": r["provider"] in pinned, "unpinned": bool(pinned) and r["provider"] not in pinned,
                     "context": host.get("context"), "max_output": host.get("max_output")})
-    return {"rows": out, "blocked": list(models.blocked_providers)}
+    return {"rows": out, "blocked": list(models.blocked_providers), "pinned": list(models.pinned_providers),
+            "max_output": models.max_output}
 
 
 async def set_provider_blocked(provider: str, model: str = "", blocked: bool = True) -> dict[str, Any]:
@@ -317,6 +322,21 @@ async def set_provider_blocked(provider: str, model: str = "", blocked: bool = T
     updated = [*current, entry] if blocked and entry not in current else [b for b in current if b != entry or blocked]
     _save_setting("models", "blocked_providers", updated)
     models.blocked_providers = updated
+    return await provider_stats()
+
+
+async def set_provider_pinned(provider: str, model: str, pinned: bool = True) -> dict[str, Any]:
+    """Pin or unpin an OpenRouter host for a model (date pin ignored). Once a model has pins only those hosts serve
+    it. Saved in settings.toml and applied to model requests from now on, in running runs too."""
+    provider, model = provider.strip(), base_slug(model.strip())
+    if not provider or "@" in provider or not model:
+        raise ServiceError("pin a host name such as Inceptron, for one model")
+    entry = f"{model}@{provider}"
+    models = c().config.models
+    current = list(models.pinned_providers)
+    updated = [*current, entry] if pinned and entry not in current else [p for p in current if p != entry or pinned]
+    _save_setting("models", "pinned_providers", updated)
+    models.pinned_providers = updated
     return await provider_stats()
 
 

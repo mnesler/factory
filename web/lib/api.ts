@@ -46,11 +46,13 @@ export type ProviderRow = {
   model: string; provider: string | null; requests: number; truncated: number; truncated_rate: number; errors: number;
   input_tokens: number; output_tokens: number; cost: number | null; avg_ms: number | null; runs: number;
   last_seen: string | null; blocked_by: string | null; context: number | null; max_output: number | null;
+  /** This host is pinned for the model; `unpinned`: other hosts are pinned, so requests skip this one. */
+  pinned: boolean; unpinned: boolean;
 };
-export type HostLimits = { provider: string; context: number | null; max_output: number | null; blocked_by: string | null };
+export type HostLimits = { provider: string; context: number | null; max_output: number | null; blocked_by: string | null; pinned: boolean };
 /** Context window and output cap over the hosts not blocked (the output cap can differ by host), and per host. */
 export type ModelLimits = { context: number | null; max_output_min: number | null; max_output: number | null; hosts: HostLimits[] };
-export type ProviderStats = { rows: ProviderRow[]; blocked: string[] };
+export type ProviderStats = { rows: ProviderRow[]; blocked: string[]; pinned: string[]; max_output: number };
 
 export type RunDetail = {
   run: Run;
@@ -153,6 +155,8 @@ export const api = {
   providers: (days?: number) => request<ProviderStats>("GET", `/api/providers${days ? `?days=${days}` : ""}`),
   setProviderBlocked: (provider: string, model: string, blocked: boolean) =>
     request<ProviderStats>("PUT", "/api/providers/blocked", { provider, model, blocked }),
+  setProviderPinned: (provider: string, model: string, pinned: boolean) =>
+    request<ProviderStats>("PUT", "/api/providers/pinned", { provider, model, pinned }),
   backfillProviders: () => request<{ added: number }>("POST", "/api/providers/backfill"),
   git: (id: string) => request<GitView>("GET", `/api/runs/${rid(id)}/git`),
   file: (id: string, sha: string, path: string) =>

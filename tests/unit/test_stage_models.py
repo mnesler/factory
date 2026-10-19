@@ -114,3 +114,27 @@ async def test_token_limits_come_from_openrouter_per_host_and_are_cached():
     assert await f.limits("z-ai/glm-5.2") == hosts
     assert calls == ["/api/v1/models/z-ai/glm-5.2/endpoints"]  # date pin dropped, second call cached
     assert await f.limits("x/missing") is None
+
+
+def test_pinned_hosts_become_openrouter_only_and_caps_resolve_per_model():
+    cfg = ModelsCfg(pinned_providers=["z-ai/glm-5.2@Inceptron", "z-ai/glm-5.2@DigitalOcean", "other/m@X"],
+                    max_output_by_model={"z-ai/glm-5.2": 8000})
+    assert cfg.routing_for("z-ai/glm-5.2-20260616") == {"ignore": ["CoreWeave"], "only": ["Inceptron", "DigitalOcean"]}
+    assert cfg.routing_for("deepseek/deepseek-v4.1-flash") is None
+    assert cfg.max_output_for("z-ai/glm-5.2-20260616") == 8000
+    assert cfg.max_output_for("anthropic/claude-opus-5.5") == 32768
+
+
+def test_a_response_at_the_cap_is_cut_off_whatever_the_host_says():
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.usage import RequestUsage
+
+    from factory.engine.codergen import is_cut_off
+
+    def resp(reason, out):
+        return ModelResponse(parts=[TextPart("x")], finish_reason=reason, usage=RequestUsage(output_tokens=out))
+
+    assert is_cut_off(resp("length", 10), 32768)
+    assert is_cut_off(resp("tool_call", 131072), 131072)  # Wafer
+    assert not is_cut_off(resp("tool_call", 19692), 32768)
+    assert not is_cut_off(resp("tool_call", 131072), None)

@@ -9,6 +9,6 @@ export function LimitsLine({ limits }: { limits?: ModelLimits }) {
   if (!limits) return <span className="text-muted-foreground">limits unknown</span>;
   const { context, max_output_min: lo, max_output: hi } = limits;
   const out = lo != null && hi != null && lo !== hi ? `${tokens(lo)}–${tokens(hi)}` : tokens(hi);
-  const title = limits.hosts.map((h) => `${h.provider}: ${tokens(h.context)} context, ${tokens(h.max_output)} output${h.blocked_by ? " (blocked)" : ""}`).join("\n");
+  const title = limits.hosts.map((h) => `${h.provider}: ${tokens(h.context)} context, ${tokens(h.max_output)} output${h.blocked_by ? " (blocked)" : h.pinned ? " (pinned)" : ""}`).join("\n");
   return <span className="text-muted-foreground" title={title} data-testid="token-limits">{tokens(context)} context · {out} output</span>;
 }

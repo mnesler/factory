@@ -24,6 +24,7 @@ from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedMode
 from pydantic_ai.messages import ModelRequest, ModelResponse, UserPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.settings import merge_model_settings
 from pydantic_ai.usage import UsageLimits
 
 from factory.domain.issue import PlanOutput
@@ -84,10 +85,28 @@ class RoleModel(WrapperModel):
         pass
 
     async def request(self, messages: Any, model_settings: Any, model_request_parameters: Any) -> ModelResponse:
-        started = time.monotonic()
-        response = await super().request(messages, model_settings, model_request_parameters)
-        await record_model_request(self.role, response, int((time.monotonic() - started) * 1000))
-        return response
+        """One model response, with output capped at `[models] max_output`.
+
+        A response that hits the cap is almost always the model stuck repeating itself, and keeping it would put up to
+        131K tokens of noise into the conversation (in one GLM 5.2 run that grew the prompt past the 1M context window
+        in three responses). So it is thrown away and the request repeated: once at the cap, then once without one in
+        case the answer really is that long. Three cut-off responses in a row fail the stage."""
+        slug = self.wrapped.model_name
+        cap = c().config.models.max_output_for(slug)
+        sent: list[int | None] = []
+        for limit in (cap, cap, None):
+            settings = merge_model_settings(model_settings, {"max_tokens": limit} if limit else None)
+            started = time.monotonic()
+            response = await super().request(messages, settings, model_request_parameters)
+            applied = limit or await _host_cap(slug, response)
+            await record_model_request(self.role, response, int((time.monotonic() - started) * 1000), applied)
+            sent.append(applied)
+            if not is_cut_off(response, applied):
+                return response
+            log.warning("%s response cut off at %s output tokens; repeating the request", slug, applied)
+        caps = ", ".join(f"{n:,}" if n else "the host's cap" for n in sent)
+        raise UnexpectedModelBehavior(f"every response was cut off at the output limit ({caps} tokens); the model "
+                                      "kept writing without finishing, usually from repeating itself")
 
     @property
     def model_name(self) -> str:
@@ -98,7 +117,20 @@ class RoleModel(WrapperModel):
         return "factory"
 
 
-async def record_model_request(role: str, response: ModelResponse, duration_ms: int | None) -> None:
+def is_cut_off(response: ModelResponse, cap: int | None) -> bool:
+    """Stopped at the output limit. Some hosts (Wafer) report `tool_call` for that, so the token count decides too."""
+    return response.finish_reason == "length" or bool(cap and response.usage.output_tokens >= cap)
+
+
+async def _host_cap(slug: str, response: ModelResponse) -> int | None:
+    """The output cap of the host that answered, when no cap was sent."""
+    host = (response.provider_details or {}).get("downstream_provider")
+    limits = await c().models.limits(slug) if host else None
+    return ((limits or {}).get(host) or {}).get("max_output")
+
+
+async def record_model_request(role: str, response: ModelResponse, duration_ms: int | None,
+                               max_output: int | None = None) -> None:
     """One `model_requests` row per response, for the Providers page. Never fails the request: a lost row only
     thins the stats. Runs inside the model-request step, so a replayed step does not record twice."""
     details = response.provider_details or {}
@@ -109,8 +141,8 @@ async def record_model_request(role: str, response: ModelResponse, duration_ms: 
     row = {"run_id": run_id_for(workflow_id), "role": role, "model": response.model_name or "",
            "provider": details.get("downstream_provider"), "finish_reason": response.finish_reason,
            "input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens,
-           "cost": details.get("cost"), "duration_ms": duration_ms, "generation_id": response.provider_response_id,
-           "created_at": response.timestamp}
+           "max_output": max_output, "cost": details.get("cost"), "duration_ms": duration_ms,
+           "generation_id": response.provider_response_id, "created_at": response.timestamp}
     try:
         await blocking(c().storage.model_requests.insert, row, response.provider_response_id or uuid.uuid4().hex)
     except Exception:

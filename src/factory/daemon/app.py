@@ -52,6 +52,12 @@ class ProviderBlockRequest(BaseModel):
     blocked: bool = True
 
 
+class ProviderPinRequest(BaseModel):
+    provider: str
+    model: str
+    pinned: bool = True
+
+
 class SteerRequest(BaseModel):
     message: str
     node: str | None = None

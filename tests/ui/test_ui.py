@@ -287,3 +287,15 @@ def test_token_limits_show_on_providers_and_settings(daemon, browser):
     assert card.locator("tr", has_text="CoreWeave").evaluate("e => getComputedStyle(e).textDecorationLine") == "line-through"
     page.goto(daemon.url + "/settings")
     page.get_by_test_id("suite-open-weight").get_by_text("1.05M context · 131K–236K output").first.wait_for()
+
+
+def test_providers_page_pins_and_unpins_a_host(daemon, browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    daemon.call("PUT", "/api/providers/pinned", json={"provider": "Inceptron", "model": "z-ai/glm-5.2-20260616"})
+    page.goto(daemon.url + "/providers")
+    pinned = page.get_by_test_id("pinned-list")
+    pinned.get_by_text("for z-ai/glm-5.2").wait_for()
+    page.get_by_text("32,768 tokens").wait_for()  # the output cap
+    page.get_by_role("button", name="Unpin z-ai/glm-5.2@Inceptron").click()
+    pinned.get_by_text("Nothing pinned").wait_for()
+    assert daemon.call("GET", "/api/providers")["pinned"] == []
