@@ -211,6 +211,10 @@ def test_changes_tab_shows_snapshots_files_and_delivers(daemon, browser, tmp_pat
     assert (repo / "calc.py").exists()
     page.goto(daemon.url + "/")
     page.get_by_test_id("runs-table").get_by_text("Delivered").wait_for()
+    table = page.get_by_test_id("runs-table")
+    assert table.get_by_role("button", name="Started").is_visible()
+    started = daemon.call("GET", f"/api/runs/{run_id}")["run"]["created_at"]
+    assert table.locator(f'time[datetime="{started}"]').inner_text()  # local date and time
 
 
 def test_new_run_picks_a_model_suite(daemon, browser):

@@ -9,7 +9,7 @@ import { PHASES, phaseOf } from "@/components/run/pipeline";
 import { api, type Run } from "@/lib/api";
 import { useEventStream } from "@/lib/sse";
 import { StatusBadge } from "@/lib/status";
-import { duration, runHref } from "@/lib/utils";
+import { dateTime, duration, runHref } from "@/lib/utils";
 
 function title(r: Run) {
   const issue = r.options?.issue;
@@ -36,6 +36,10 @@ const columns: ColumnDef<Run>[] = [
     ),
   },
   { id: "stage", header: "Stage", accessorFn: stage },
+  {
+    accessorKey: "created_at", header: "Started",
+    cell: ({ row }) => <time dateTime={row.original.created_at} title={new Date(row.original.created_at).toLocaleString()} className="whitespace-nowrap">{dateTime(row.original.created_at)}</time>,
+  },
   { accessorKey: "id", header: "Run", cell: ({ row }) => <span className="font-mono text-xs">{row.original.id}</span> },
   { id: "duration", header: "Duration", cell: ({ row }) => duration(row.original.created_at, row.original.finished_at) },
   { id: "round", header: "Round", accessorFn: (r) => r.round, cell: ({ row }) => `${row.original.round}/${row.original.round_cap}` },
