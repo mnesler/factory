@@ -64,6 +64,16 @@ DEFAULT_SUITES: dict[str, dict[str, str]] = {
     },
 }
 
+# OpenRouter host routing per model, keyed by slug without its date pin. Each value is OpenRouter's `provider` object
+# (order, ignore, only, allow_fallbacks, ...: https://openrouter.ai/docs/features/provider-routing).
+# `[models.routing]` in config.toml adds a model or replaces a default; an empty table turns a default off.
+DEFAULT_ROUTING: dict[str, dict[str, Any]] = {
+    # In the October tsp-demo runs CoreWeave sent 7 of 136 GLM 5.2 responses to the 131,072-token output ceiling,
+    # cutting off the tool call; the other hosts sent none in 127.
+    "z-ai/glm-5.2": {"order": ["Inceptron", "DigitalOcean", "DeepInfra"], "ignore": ["CoreWeave"]},
+}
+_DATE_PIN = re.compile(r"-\d{8}$")
+
 
 class ModelsCfg(BaseModel):
     backend: str = "openrouter"
@@ -81,11 +91,17 @@ class ModelsCfg(BaseModel):
     triage: str = "anthropic/claude-sonnet-5.5"
     postmortem: str = "anthropic/claude-sonnet-5.5"
     retry_interval_seconds: float = 2.0
+    routing: dict[str, dict[str, Any]] = Field(default_factory=lambda: {k: dict(v) for k, v in DEFAULT_ROUTING.items()})
 
     @field_validator("suites")
     @classmethod
     def _keep_builtin_suites(cls, v: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
         return {**{k: dict(m) for k, m in DEFAULT_SUITES.items()}, **v}
+
+    @field_validator("routing")
+    @classmethod
+    def _keep_builtin_routing(cls, v: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {**{k: dict(r) for k, r in DEFAULT_ROUTING.items()}, **v}
 
     @model_validator(mode="after")
     def _known_suite(self) -> ModelsCfg:
@@ -97,6 +113,10 @@ class ModelsCfg(BaseModel):
         set_here = getattr(self, role) if role in self.model_fields_set else ""
         chosen = set_here or self.suites.get(self.suite, {}).get(role) or getattr(self, role)
         return chosen or (self.slug("codergen") if role != "codergen" else "")
+
+    def routing_for(self, slug: str) -> dict[str, Any] | None:
+        """OpenRouter host preferences for a model, matched on its slug, then on the slug without its date pin."""
+        return self.routing.get(slug) or self.routing.get(_DATE_PIN.sub("", slug)) or None
 
 
 class JudgesCfg(BaseModel):

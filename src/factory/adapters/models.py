@@ -38,18 +38,21 @@ class OpenRouterModelFactory:
 
     def model_for(self, role: str) -> Any:
         if role not in self._models:
-            from pydantic_ai.models.openrouter import OpenRouterModel
-
-            self._models[role] = OpenRouterModel(self.cfg.slug(role), provider=self._get_provider())
+            self._models[role] = self._model(self.cfg.slug(role))
         return self._models[role]
 
     def override_model(self, slug: str) -> Any:
-        from pydantic_ai.models.openrouter import OpenRouterModel
-
         key = f"override:{slug}"
         if key not in self._models:
-            self._models[key] = OpenRouterModel(slug, provider=self._get_provider())
+            self._models[key] = self._model(slug)
         return self._models[key]
+
+    def _model(self, slug: str) -> Any:
+        from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
+
+        routing = self.cfg.routing_for(slug)
+        settings = OpenRouterModelSettings(openrouter_provider=routing) if routing else None  # type: ignore[typeddict-item]
+        return OpenRouterModel(slug, provider=self._get_provider(), settings=settings)
 
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
         return resolve_slug(role, overrides, {r: self.cfg.slug(r) for r in (role, "codergen")})
