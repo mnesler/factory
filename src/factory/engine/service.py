@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -220,6 +221,33 @@ def model_stages(overrides: dict[str, str] | None = None) -> list[dict[str, Any]
              "overridden": bool(o.get(s) or (s in CODERGEN_STAGES and o.get("codergen")))} for s in STAGES]
 
 
+def configured_models() -> list[str]:
+    """Every model a stage or suite names, without date pins, in config order."""
+    cfg = c().config.models
+    slugs = [cfg.slug(r) for r in (*STAGES, "triage", "postmortem")]
+    slugs += [s for lineup in cfg.suites.values() for s in lineup.values()]
+    return list(dict.fromkeys(base_slug(s) for s in slugs if s))
+
+
+async def model_limits(slugs: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    """Token limits per model (date pin ignored), from OpenRouter: per host, and the context window and output cap
+    range over the hosts not blocked. Models OpenRouter could not tell us about are left out."""
+    models = c().config.models
+    bases = list(dict.fromkeys(base_slug(s) for s in (configured_models() if slugs is None else slugs) if s))
+    out: dict[str, dict[str, Any]] = {}
+    for base, hosts in zip(bases, await asyncio.gather(*(c().models.limits(b) for b in bases)), strict=True):
+        if not hosts:
+            continue
+        blocked = models.blocked_providers
+        rows = [{"provider": h, **v, "blocked_by": _blocked_for(blocked, base, h)} for h, v in hosts.items()]
+        usable = [r for r in rows if not r["blocked_by"]] or rows
+        ctx = [r["context"] for r in usable if r["context"]]
+        cap = [r["max_output"] for r in usable if r["max_output"]]
+        out[base] = {"context": max(ctx, default=None), "max_output_min": min(cap, default=None),
+                     "max_output": max(cap, default=None), "hosts": sorted(rows, key=lambda r: r["provider"].lower())}
+    return out
+
+
 def model_suites() -> list[dict[str, Any]]:
     """The configured model suites; `default` marks the one `[models] suite` applies to every run."""
     models = c().config.models
@@ -265,11 +293,15 @@ async def provider_stats(days: int | None = None) -> dict[str, Any]:
     models = c().config.models
     since = datetime.now(UTC) - timedelta(days=days) if days else None
     rows = await blocking(c().storage.model_requests.stats, since)
+    limits = await model_limits([r["model"] for r in rows])
     out = []
     for r in rows:
         n = r["requests"] or 0
+        hosts = limits.get(base_slug(r["model"]), {}).get("hosts", [])
+        host = next((h for h in hosts if h["provider"] == r["provider"]), {})
         out.append({**r, "model": base_slug(r["model"]), "truncated_rate": (r["truncated"] or 0) / n if n else 0.0,
-                    "blocked_by": _blocked_for(models.blocked_providers, r["model"], r["provider"])})
+                    "blocked_by": _blocked_for(models.blocked_providers, r["model"], r["provider"]),
+                    "context": host.get("context"), "max_output": host.get("max_output")})
     return {"rows": out, "blocked": list(models.blocked_providers)}
 
 

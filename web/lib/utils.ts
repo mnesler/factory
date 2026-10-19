@@ -46,3 +46,10 @@ export function editorHref(template: string, path: string, line?: number | null)
   const t = line == null ? template.replace(/:?\{line\}/, "") : template.replace("{line}", String(line));
   return t.replace("{path}", encodeURI(p));
 }
+
+/** A token count in short decimal form: 131072 → "131K", 1048576 → "1.05M". */
+export function tokens(n?: number | null) {
+  if (n == null) return "—";
+  if (n >= 1e6) return `${+(n / 1e6).toFixed(2)}M`;
+  return n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n);
+}

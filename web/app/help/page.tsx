@@ -139,6 +139,8 @@ const TABS: Tab[] = [
       <><strong>Model</strong> and <strong>Host</strong>: the AI model, and the company that answered.</>,
       <><strong>Cut off</strong>: answers that ran on until they hit the length limit. The AI got stuck repeating itself, and the step usually fails. Anything above zero is worth a look.</>,
       <><strong>Cost</strong>, <strong>Runs</strong> and <strong>Last used</strong>: what that host has cost, in how many runs, and when it last answered.</>,
+      <><strong>Context</strong> and <strong>Max output</strong>: how much text, in tokens, that host lets the AI read and write in one request. A step that grows past the context is refused.</>,
+      <><strong>Token limits</strong>: those limits for every model Factory is set to use, with each host listed when you open a model. Settings shows them too.</>,
       <><strong>Blocked hosts</strong>: the companies Factory tells OpenRouter never to use.</>,
     ],
     do: [

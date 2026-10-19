@@ -89,3 +89,28 @@ async def test_routing_reaches_the_openrouter_request():
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply))))
     await Agent(f.model_for("codergen")).run("hi")
     assert sent[0]["provider"] == {"ignore": ["CoreWeave"]}
+
+
+async def test_token_limits_come_from_openrouter_per_host_and_are_cached():
+    import httpx
+
+    calls = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if "missing" in request.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"data": {"id": "z-ai/glm-5.2", "endpoints": [
+            {"provider_name": "Wafer", "context_length": 1048576, "max_completion_tokens": 943718},
+            {"provider_name": "Alibaba", "context_length": 1000000, "max_completion_tokens": 131072},
+            {"provider_name": "Alibaba", "context_length": 1000000, "max_completion_tokens": None},
+            {"provider_name": "Cloudflare", "context_length": 262144, "max_completion_tokens": 235929}]}})
+
+    f = OpenRouterModelFactory(ModelsCfg(), transport=httpx.MockTransport(reply))
+    hosts = await f.limits("z-ai/glm-5.2-20260616")
+    assert hosts == {"Wafer": {"context": 1048576, "max_output": 943718},
+                     "Alibaba": {"context": 1000000, "max_output": 131072},
+                     "Cloudflare": {"context": 262144, "max_output": 235929}}
+    assert await f.limits("z-ai/glm-5.2") == hosts
+    assert calls == ["/api/v1/models/z-ai/glm-5.2/endpoints"]  # date pin dropped, second call cached
+    assert await f.limits("x/missing") is None

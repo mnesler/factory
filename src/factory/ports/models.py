@@ -32,3 +32,6 @@ class ModelFactory(Protocol):
 
     def override_model(self, slug: str) -> Any:
         """A model for a per-run `--model ROLE=SLUG` override."""
+
+    async def limits(self, slug: str) -> dict[str, dict[str, int | None]] | None:
+        """Token limits per host serving `slug`: {host: {"context": tokens, "max_output": tokens}}; None if unknown."""

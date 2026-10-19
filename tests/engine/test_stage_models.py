@@ -87,3 +87,29 @@ async def test_model_responses_are_recorded_and_hosts_can_be_blocked_from_the_ui
         assert (await service.provider_stats())["blocked"] == ["z-ai/glm-5.2@Bad"]
         with pytest.raises(service.ServiceError, match="host name"):
             await service.set_provider_blocked("a@b")
+
+
+@pytest.mark.asyncio
+async def test_token_limits_skip_blocked_hosts_and_reach_the_providers_table(tmp_home, tmp_path, monkeypatch):
+    hosts = {"CoreWeave": {"context": 1048576, "max_output": 943718}, "Novita": {"context": 1048576, "max_output": 131072},
+             "Cloudflare": {"context": 262144, "max_output": 235929}}
+
+    async with Engine(tmp_home, Script()) as e:
+        async def limits(slug):
+            return hosts if slug == "z-ai/glm-5.2" else None
+
+        monkeypatch.setattr(e.c.models, "limits", limits)
+        got = await service.model_limits(["z-ai/glm-5.2-20260616", "other/model"])
+        assert list(got) == ["z-ai/glm-5.2"]  # unknown models are left out
+        glm = got["z-ai/glm-5.2"]
+        # CoreWeave is blocked for GLM 5.2 by default, so its 943,718-token cap does not count.
+        assert (glm["context"], glm["max_output_min"], glm["max_output"]) == (1048576, 131072, 235929)
+        assert [h["provider"] for h in glm["hosts"]] == ["Cloudflare", "CoreWeave", "Novita"]
+        assert next(h for h in glm["hosts"] if h["provider"] == "CoreWeave")["blocked_by"] == "z-ai/glm-5.2@CoreWeave"
+        assert "z-ai/glm-5.2" in service.configured_models()
+
+        e.c.storage.model_requests.insert({"role": "plan", "model": "z-ai/glm-5.2-20260616", "provider": "Novita",
+                                           "finish_reason": "stop", "input_tokens": 1, "output_tokens": 10},
+                                          "gen-novita")
+        row = next(r for r in (await service.provider_stats())["rows"] if r["provider"] == "Novita")
+        assert (row["context"], row["max_output"]) == (1048576, 131072)

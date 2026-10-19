@@ -45,8 +45,11 @@ export type ModelSuite = { id: string; models: Record<string, string>; default: 
 export type ProviderRow = {
   model: string; provider: string | null; requests: number; truncated: number; truncated_rate: number; errors: number;
   input_tokens: number; output_tokens: number; cost: number | null; avg_ms: number | null; runs: number;
-  last_seen: string | null; blocked_by: string | null;
+  last_seen: string | null; blocked_by: string | null; context: number | null; max_output: number | null;
 };
+export type HostLimits = { provider: string; context: number | null; max_output: number | null; blocked_by: string | null };
+/** Context window and output cap over the hosts not blocked (the output cap can differ by host), and per host. */
+export type ModelLimits = { context: number | null; max_output_min: number | null; max_output: number | null; hosts: HostLimits[] };
 export type ProviderStats = { rows: ProviderRow[]; blocked: string[] };
 
 export type RunDetail = {
@@ -145,6 +148,7 @@ export const api = {
   diff: (id: string, a: string, b: string) => request<{ diff: string }>("GET", `/api/runs/${rid(id)}/diff?a=${a}&b=${b}`),
   models: () => request<StageModel[]>("GET", "/api/models"),
   suites: () => request<ModelSuite[]>("GET", "/api/models/suites"),
+  modelLimits: () => request<Record<string, ModelLimits>>("GET", "/api/models/limits"),
   setDefaultSuite: (suite: string) => request<ModelSuite[]>("PUT", "/api/models/suite", { suite }),
   providers: (days?: number) => request<ProviderStats>("GET", `/api/providers${days ? `?days=${days}` : ""}`),
   setProviderBlocked: (provider: string, model: string, blocked: boolean) =>

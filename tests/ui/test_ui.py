@@ -268,3 +268,22 @@ def test_providers_page_blocks_and_unblocks_a_host(daemon, browser):
     page.get_by_role("button", name="Unblock SlowHost").click()
     blocked.get_by_text("SlowHost").wait_for(state="detached")
     assert daemon.call("GET", "/api/providers")["blocked"] == ["z-ai/glm-5.2@CoreWeave"]
+
+
+LIMITS = {"z-ai/glm-5.2": {"context": 1048576, "max_output_min": 131072, "max_output": 235929, "hosts": [
+    {"provider": "Cloudflare", "context": 262144, "max_output": 235929, "blocked_by": None},
+    {"provider": "CoreWeave", "context": 1048576, "max_output": 943718, "blocked_by": "z-ai/glm-5.2@CoreWeave"},
+    {"provider": "Novita", "context": 1048576, "max_output": 131072, "blocked_by": None}]}}
+
+
+def test_token_limits_show_on_providers_and_settings(daemon, browser):
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    # The test daemon's scripted models have no OpenRouter limits; serve some.
+    page.route("**/api/models/limits", lambda route: route.fulfill(json=LIMITS))
+    page.goto(daemon.url + "/providers")
+    card = page.get_by_test_id("model-limits")
+    card.get_by_text("1.05M context · 131K–236K output").wait_for()
+    card.get_by_text("z-ai/glm-5.2").click()
+    assert card.locator("tr", has_text="CoreWeave").evaluate("e => getComputedStyle(e).textDecorationLine") == "line-through"
+    page.goto(daemon.url + "/settings")
+    page.get_by_test_id("suite-open-weight").get_by_text("1.05M context · 131K–236K output").first.wait_for()
