@@ -168,7 +168,7 @@ async def run_codergen(run_id: str, node: Node, state: dict[str, Any], graph: Gr
         "steering": steering, "model_overrides": state.get("model_overrides") or {},
     }
     work = await queue("work")
-    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"):
+    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
         handle = await work.enqueue_async(codergen_workflow, run_id, node.id, n, params)
     res = await handle.get_result()
     state["sha"] = res["sha"]
