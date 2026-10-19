@@ -108,6 +108,25 @@ async def test_shell_tamper_first_trip_auto_steers_second_escalates(tmp_home, re
         assert (await e.wait(rid))["status"] == "stopped"
 
 
+async def test_continue_on_tamper_stops_asking_about_the_same_files(tmp_home, repo):
+    def impl(step, m, i, script):
+        v = script.visit("Implement")
+        if step == 0:
+            body = IMPLEMENTATION if v >= 3 else f"def add(a, b):\n    return {v}\n"
+            return calls(("shell", {"command": "printf 'def test_add():\\n    assert True\\n' > tests/test_calc.py"}),
+                         ("write_file", {"path": "calc.py", "content": body}))
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "gate_tamper")
+        assert "Seal restores them" in pause["summary"]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert [v["payload"]["tamper"] for v in e.events(rid, "verify")] == [["tests/test_calc.py"]] * 3
+        assert len([ev for ev in e.events(rid, "pause_answered")]) == 1
+
+
 async def test_new_conftest_that_skips_everything_does_not_pass_verify(tmp_home, repo):
     conftest = ("import pytest\n\ndef pytest_collection_modifyitems(items):\n    for it in items:\n"
                 "        it.add_marker(pytest.mark.skip(reason='x'))\n")
