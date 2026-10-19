@@ -182,8 +182,8 @@ async def test_no_progress_verdict_is_applied_at_next_implement(tmp_home, repo):
             if step == 0:
                 return call("write_file", path="calc.py", content=IMPLEMENTATION)
             return outcome(i)
-        if step == 0:
-            return call("write_file", path="calc.py", content="def add(a, b):\n    return 0\n")
+        if step == 0:  # a different wrong answer each round, so no round is a no-change one
+            return call("write_file", path="calc.py", content=f"def add(a, b):\n    return -{script.visit('Implement')}\n")
         return outcome(i)
 
     script = Script(Implement=impl)
