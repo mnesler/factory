@@ -12,6 +12,8 @@ export type Pause = {
 
 export type Run = {
   id: string;
+  /** The node whose coding session is queued behind busy ones, while the run waits for a free worker. */
+  waiting_for_worker?: string | null;
   mode: string;
   goal: string;
   graph_name: string;

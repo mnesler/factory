@@ -26,7 +26,7 @@ function stage(r: Run) {
 }
 
 const columns: ColumnDef<Run>[] = [
-  { accessorKey: "status", header: "Status", cell: ({ row }) => <StatusBadge status={row.original.pause?.kind === "human" ? "paused" : row.original.status} /> },
+  { accessorKey: "status", header: "Status", cell: ({ row }) => <StatusBadge status={row.original.pause?.kind === "human" ? "paused" : row.original.waiting_for_worker ? "queued" : row.original.status} /> },
   {
     accessorKey: "goal", header: "Goal or issue",
     cell: ({ row }) => (

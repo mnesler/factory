@@ -71,8 +71,11 @@ async def launch(cont: Container) -> None:
     registry.register_agents(cont)
     DBOS(config=dbos_config(cont))
     DBOS.launch()
-    _queues["code"] = await DBOS.register_queue_async(
-        "code", worker_concurrency=cont.config.daemon.concurrency, polling_interval_sec=0.2)
+    # `daemon.concurrency` bounds the model sessions that write code (codergen workflows), not whole code phases: a
+    # phase paused for a human used to hold its slot, so two unanswered pauses stopped every other run.
+    _queues["code"] = await DBOS.register_queue_async("code", polling_interval_sec=0.2)
+    _queues["work"] = await DBOS.register_queue_async(
+        "work", worker_concurrency=cont.config.daemon.concurrency, polling_interval_sec=0.2)
     _queues["aux"] = await DBOS.register_queue_async("aux", polling_interval_sec=0.1)
     await registry.register_schedules(cont)
     _launched = True

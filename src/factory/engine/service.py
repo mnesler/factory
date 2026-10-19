@@ -179,11 +179,29 @@ async def _ensure_started(run_id: str, workflow_id: str) -> None:
         await DBOS.start_workflow_async(run_workflow, run_id)
 
 
+async def waiting_for_worker() -> dict[str, str]:
+    """Runs whose next coding session is queued behind `daemon.concurrency` busy ones: workflow id -> waiting node."""
+    if not runtime.is_launched():
+        return {}
+    wfs = await DBOS.list_queued_workflows_async(queue_name="work", status="ENQUEUED", load_input=False,
+                                                 load_output=False)
+    out = {}
+    for w in wfs:
+        base, node, _ = w.workflow_id.rsplit("/", 2)  # {wf_base}/{node}/{visit}
+        out[base] = node
+    return out
+
+
+def with_waiting(run: dict[str, Any], waiting: dict[str, str]) -> dict[str, Any]:
+    return {**run, "waiting_for_worker": waiting.get(run.get("workflow_id") or run["id"])}
+
+
 async def get_run(run_id: str) -> dict[str, Any]:
     cont = c()
     run = await blocking(cont.storage.runs.get, run_id)
     if run is None:
         raise ServiceError(f"no run {run_id!r}", 404)
+    run = with_waiting(run, await waiting_for_worker())
     events = await blocking(cont.storage.events.list, run_id, 0, 100000,
                             ["node_started", "node_outcome"])
     nodes: dict[str, dict[str, Any]] = {}
@@ -377,7 +395,8 @@ async def list_runs(limit: int = 200) -> list[dict[str, Any]]:
     cont = c()
     rows = await blocking(cont.storage.runs.list, limit)
     applied = {e["run_id"] for e in await blocking(cont.storage.events.list, None, 0, 100000, ["applied"])}
-    return [{**r, "applied": r["id"] in applied} for r in rows]
+    waiting = await waiting_for_worker()
+    return [{**with_waiting(r, waiting), "applied": r["id"] in applied} for r in rows]
 
 
 async def steer(run_id: str, message: str, node: str | None = None, request_id: str | None = None) -> dict[str, Any]:

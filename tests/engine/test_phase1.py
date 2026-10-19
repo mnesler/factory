@@ -339,6 +339,17 @@ async def test_stop_while_waiting_on_a_human(tmp_home, repo):
         assert res["status"] == "stopped"
 
 
+async def test_a_run_paused_for_a_human_holds_no_worker(tmp_home, repo):
+    async with Engine(tmp_home, Script(), config={"daemon": {"concurrency": 1}}) as e:
+        paused = await e.start(repo=str(repo), approve_plan=True)
+        await e.wait_pause(paused, "plan_approval")
+        other = await e.start(repo=str(repo))
+        assert (await e.wait(other))["status"] == "succeeded"  # used to queue behind the paused run's code phase
+        assert (await service.get_run(paused))["run"]["waiting_for_worker"] is None
+        await service.stop(paused)
+        await e.wait(paused)
+
+
 async def test_duplicate_human_answer_is_consumed_once(tmp_home, repo):
     from factory.engine import inbox
 
