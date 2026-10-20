@@ -106,6 +106,14 @@ export function NextStep({ run, forge, applied, phase, onShowChanges }: {
         <p className="text-sm text-muted-foreground">{run.pause.summary || `Paused at ${run.pause.node_id}.`} Answer in the card below; the run waits until you do.</p>
       </Banner>
     );
+  if (run.status === "running" && run.waiting_for_worker)
+    return (
+      <Banner tone="muted" icon={<Hourglass className="size-5 text-muted-foreground" />} title={`Waiting for a free worker: ${run.waiting_for_worker} is queued`} testId="next-step">
+        <p className="text-sm text-muted-foreground">
+          Every coding slot is busy with other runs (<span className="font-mono">daemon.concurrency</span> in config.toml). It starts on its own when one finishes.
+        </p>
+      </Banner>
+    );
   switch (run.status) {
     case "queued":
       return <Banner tone="muted" icon={<Hourglass className="size-5 text-muted-foreground" />} title="Queued: waiting for a free slot. It starts on its own." />;
