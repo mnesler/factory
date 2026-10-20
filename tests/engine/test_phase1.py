@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from dbos import DBOS
 from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelResponse, TextPart
 
 from factory.engine import service
 from factory.testing import ACCEPTANCE_TEST, make_python_repo, verify_toml
@@ -254,6 +255,25 @@ async def test_provider_429_is_retried_and_402_pauses(tmp_home, repo):
         assert state["n"] == 4
         steps = await e.steps(f"{rid}/Implement/1")
         assert steps.count("codergen__model.request") == 3
+
+
+async def test_plain_text_instead_of_an_outcome_reminds_then_pauses_and_keeps_the_work(tmp_home, repo):
+    def impl(step, m, i):
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        if "[Steering from a human] finish now" in user_text(m):
+            return outcome(i)
+        return ModelResponse(parts=[TextPart("All done, the work is complete.")])
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "model_output")
+        assert pause["actions"] == ["continue", "steer", "abort_run"]
+        assert "Exceeded maximum output retries" in pause["summary"]
+        [retry] = e.events(rid, "model_output_retry")
+        assert "Exceeded maximum output retries" in retry["payload"]["error"]
+        await service.resume(rid, "steer", "finish now", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"  # Verify passed on the file written before the text
 
 
 async def test_round_cap_escalates_and_continue_grants_more(tmp_home, repo):

@@ -140,7 +140,7 @@ async def test_a_cut_off_response_is_dropped_and_the_request_repeated(tmp_home, 
 
 
 @pytest.mark.asyncio
-async def test_three_cut_off_responses_fail_the_stage(tmp_home, tmp_path):
+async def test_three_cut_off_responses_pause_the_stage(tmp_home, tmp_path):
     caps = []
 
     def plan(step, messages, info):
@@ -151,9 +151,12 @@ async def test_three_cut_off_responses_fail_the_stage(tmp_home, tmp_path):
     async with Engine(tmp_home, Script(Plan=plan)) as e:
         e.c.config.models.max_output_by_model["scripted-codergen"] = 1000
         rid = await e.start(repo=str(repo))
-        run = await e.wait(rid)
-        assert run["status"] == "failed" and "cut off at the output limit (1,000, 1,000, the host's cap" in run["reason"]
+        pause = await e.wait_pause(rid, "model_output")
+        assert "cut off at the output limit (1,000, 1,000, the host's cap" in pause["summary"]
         assert caps[:3] == [1000, 1000, None]
+        await service.resume(rid, "abort_run", "", pause["pause_id"])
+        run = await e.wait(rid)
+        assert run["status"] == "stopped"
 
 
 @pytest.mark.asyncio

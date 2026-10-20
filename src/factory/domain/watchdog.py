@@ -13,7 +13,7 @@ WINDOW_ROUNDS = 30
 # Signals whose only route is Tier 3. Tiers 1-2 never see them and memory never resolves them.
 HUMAN_ONLY = frozenset({
     "provider_credit", "provider_unavailable", "baseline_red", "checkred", "plan_criteria", "round_cap",
-    "ci_infra", "external_push", "lock_conflict", "exit_check", "needs_migration",
+    "ci_infra", "external_push", "lock_conflict", "exit_check", "needs_migration", "model_output",
 })
 JUDGED = frozenset({"loop", "error_cascade", "stagnation", "no_progress", "review_repeat", "ci_repeat"})
 
@@ -27,6 +27,7 @@ SIGNAL_ACTIONS: dict[str, tuple[str, ...]] = {
     "baseline_red": ("continue", "steer", "abort_run"),
     "provider_credit": ("continue", "abort_run"),
     "provider_unavailable": ("continue", "abort_run"),
+    "model_output": ("continue", "steer", "abort_run"),
     "ci_infra": ("continue", "abort_run"),
     "external_push": ("continue", "restart_node", "abort_run"),
     "lock_conflict": ("continue", "abort_run"),
