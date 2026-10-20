@@ -186,14 +186,14 @@ const TABS: Tab[] = [
     Icon: Settings,
     summary: "Choices that apply to every run, starting with which AI models do the work.",
     see: [
-      <><strong>Models</strong>: the model suites, such as <strong>claude</strong> and <strong>open-weight</strong>, with the model each one uses for every stage.</>,
+      <><strong>Models</strong>: the model suites, with the model each one uses for every stage: <strong>claude</strong> (Opus writes the code), <strong>mixed</strong> (Sonnet writes and reviews, Haiku and DeepSeek do the rest), <strong>budget</strong> (as mixed, with Haiku writing) and <strong>open-weight</strong> (GLM and DeepSeek only).</>,
       <><strong>What a new run uses now</strong>: the model each stage of a new run will use with the current choice.</>,
     ],
     do: [
       <>Pick a suite to make it the default for every run, including runs started from Gitea issues. Pick <strong>config.toml</strong> to go back to the models set there.</>,
       <>A single run can still use a different suite: choose it under <strong>Models per stage</strong> on New run.</>,
     ],
-    when: "When you want to switch all of Factory between Claude and open-weight models, for example to save money.",
+    when: "When you want to switch all of Factory to cheaper or more capable models.",
   },
 ];
 

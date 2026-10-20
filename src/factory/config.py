@@ -62,6 +62,20 @@ DEFAULT_SUITES: dict[str, dict[str, str]] = {
         "tier1": "z-ai/glm-5.3-flash-20260826", "tier2": "deepseek/deepseek-v4.1-flash-20260910",
         "triage": "deepseek/deepseek-v4.1-flash-20260910", "postmortem": "deepseek/deepseek-v4.1-flash-20260910",
     },
+    # Sonnet writes and reviews the code, where judgement matters; Haiku and DeepSeek take the cheap calls. In the
+    # October open-weight round GLM 5.2 kept reporting work done that review rejected, and DeepSeek Flash approved code
+    # it had rejected eight times, so neither writes or reviews here.
+    "mixed": {
+        "codergen": "anthropic/claude-sonnet-5.5-20260928", "review": "anthropic/claude-sonnet-5.5-20260928",
+        "tier1": "anthropic/claude-haiku-5.5-20261007", "tier2": "deepseek/deepseek-v4.1-flash-20260910",
+        "triage": "anthropic/claude-haiku-5.5-20261007", "postmortem": "deepseek/deepseek-v4.1-flash-20260910",
+    },
+    # As "mixed" with Haiku writing the code ($0.10/$0.50 per million tokens against Sonnet's $2/$10).
+    "budget": {
+        "codergen": "anthropic/claude-haiku-5.5-20261007", "review": "anthropic/claude-sonnet-5.5-20260928",
+        "tier1": "anthropic/claude-haiku-5.5-20261007", "tier2": "deepseek/deepseek-v4.1-flash-20260910",
+        "triage": "anthropic/claude-haiku-5.5-20261007", "postmortem": "deepseek/deepseek-v4.1-flash-20260910",
+    },
 }
 
 # Hosts OpenRouter must not use: "Provider" for every model, "model@Provider" for one (slug without its date pin).

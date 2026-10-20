@@ -41,7 +41,7 @@ def test_a_suite_replaces_the_defaults_but_not_roles_set_in_config():
 
 def test_config_suites_add_to_the_builtin_ones():
     cfg = ModelsCfg.model_validate({"suite": "mine", "suites": {"mine": {"codergen": "x/coder"}}})
-    assert set(cfg.suites) == {"claude", "open-weight", "mine"}
+    assert set(cfg.suites) == {"claude", "open-weight", "mixed", "budget", "mine"}
     assert cfg.slug("plan") == "x/coder" and cfg.slug("tier2") == "anthropic/claude-sonnet-5.5"
     with pytest.raises(ValueError, match="unknown model suite 'nope'"):
         ModelsCfg(suite="nope")
