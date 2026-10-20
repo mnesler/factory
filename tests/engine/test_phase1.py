@@ -85,6 +85,21 @@ async def test_write_file_to_locked_path_is_refused_without_tamper(tmp_home, rep
         assert not [w for w in e.c.storage.watchdog.list(rid) if w["signal"] == "gate_tamper"]
 
 
+async def test_git_commit_in_shell_is_refused(tmp_home, repo):
+    def impl(step, m, i):
+        if step == 0:
+            return calls(("write_file", {"path": "calc.py", "content": IMPLEMENTATION}),
+                         ("shell", {"command": 'git -c user.name="Factory" commit -am "M0-1: done (#2)"'}))
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        shell = next(ev for ev in e.events(rid, "tool_call") if ev["payload"]["tool"] == "shell")
+        assert shell["payload"]["error"] and "`git commit` is not allowed" in shell["payload"]["output"]
+        assert shell["payload"]["exit_code"] is None  # never reached the sandbox
+
+
 async def test_shell_tamper_first_trip_auto_steers_second_escalates(tmp_home, repo):
     seen_steer = []
 

@@ -56,6 +56,23 @@ def locked_refusal(rel_path: str, lock: dict[str, Any] | None) -> str | None:
     return None
 
 
+# git subcommands that rewrite history or the branch. Factory snapshots the work tree after every tool call and owns
+# the branch, so a model's own commit only misleads it later: in tsp-demo-ow M0-4 GLM 5.2 committed as "M0-4: Docker
+# Compose with every service (#5)", then read that commit as finished work and ignored review for eight rounds.
+_GIT_HISTORY = re.compile(
+    r"(?:^|[;&|(`\s])git(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+"
+    r"(commit|push|pull|rebase|reset|merge|cherry-pick|revert|am|tag|stash|switch)\b")
+
+
+def git_refusal(command: str) -> str | None:
+    m = _GIT_HISTORY.search(command)
+    if not m:
+        return None
+    return (f"Refused: `git {m.group(1)}` is not allowed. Factory records your changes itself after every tool call "
+            "and manages the branch, so leave the changes uncommitted in the working tree. Commits already on the "
+            "branch are not proof that the work is finished.")
+
+
 # ---------------------------------------------------------------- implementations (blocking)
 
 
@@ -209,6 +226,8 @@ async def _run_tool(run_id: str, node_id: str, base_sha: str, tool: str, args: d
         elif tool == "list_dir":
             full = await blocking(do_list_dir, work, args)
         elif tool == "shell":
+            if refusal := git_refusal(str(args.get("command", ""))):
+                raise ToolError(refusal)
             run = jsonable(await blocking(cont.storage.runs.get, run_id))
             timeout = min(int(args.get("timeout_ms") or DEFAULT_TIMEOUT_MS), MAX_TIMEOUT_MS)
             res = await sandbox_for(run).exec(sandbox_spec(run), args["command"], timeout)

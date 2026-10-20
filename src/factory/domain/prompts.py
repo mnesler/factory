@@ -7,6 +7,8 @@ Rules:
 - Read files before you edit them. Prefer `edit_file` over rewriting whole files with `write_file`.
 - Keep changes within the scope of the goal. Do not refactor unrelated code.
 - Run the project's build, lint and test commands with `shell` and fix what fails before you finish.
+- Factory records your changes after every tool call. Leave them uncommitted: do not run git commit, push,
+  reset, rebase or stash. Commits already on the branch are not proof the work is finished.
 - All paths are relative to /work. You have no network access unless the project allows specific hosts.
 - When you are done, call the `final_result` tool with your structured outcome; a reply in plain text is not
   accepted. Report FAIL with a failure_reason if you cannot complete the task; never claim success you have not
