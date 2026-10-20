@@ -139,7 +139,12 @@ async def test_review_has_fresh_context_and_repeated_findings_trip(tmp_home):
         return finish(i, decision="request_changes", rationale="no", findings=[
             {"severity": "blocking", "message": "FINDING-ONE: add lacks a docstring", "path": "calc.py", "line": 1}])
 
-    script = forge_script()
+    def impl(step, m, i, script):  # each round changes the code, so Review sees two different SHAs
+        if step == 0:
+            return call("write_file", path="calc.py", content=f"{IMPLEMENTATION}# round {script.visit('Implement')}\n")
+        return outcome(i)
+
+    script = forge_script(Implement=impl)
     script.review = review
     async with forge_engine(tmp_home, script, {"rounds": {"default": 5}}) as e:
         issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
@@ -177,9 +182,9 @@ async def test_locked_test_edit_never_reaches_the_pr_branch(tmp_home):
 
 
 async def test_escalation_through_gitea_and_comment_commands(tmp_home):
-    def impl(step, m, i):
+    def impl(step, m, i, script):
         if step == 0:
-            return call("write_file", path="calc.py", content="def add(a, b):\n    return 0\n")
+            return call("write_file", path="calc.py", content=f"def add(a, b):\n    return -{script.visit('Implement')}\n")
         return outcome(i)
 
     async with forge_engine(tmp_home, forge_script(Implement=impl), {"rounds": {"simple": 1}}) as e:
