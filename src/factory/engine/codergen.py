@@ -470,7 +470,9 @@ async def codergen_workflow(run_id: str, node_id: str, visit: int, params: dict[
     deps = fresh_deps()
     prompt = _compose_prompt(params.get("prompt", ""), params.get("steering", []))
     history: list[Any] | None = None
+    resume: str | None = None  # a user message to add when resuming from history
     restarts = 0
+    misbehaved = 0
     tokens = {"input": 0, "output": 0, "requests": 0}
 
     def add_tokens() -> None:
@@ -482,7 +484,7 @@ async def codergen_workflow(run_id: str, node_id: str, visit: int, params: dict[
             if history is None:
                 result = await agent.run(prompt, deps=deps, usage_limits=NO_LIMITS)
             else:
-                result = await agent.run(None, deps=deps, message_history=history, usage_limits=NO_LIMITS)
+                result = await agent.run(resume, deps=deps, message_history=history, usage_limits=NO_LIMITS)
             break
         except RestartNode as exc:
             restarts += 1
@@ -505,16 +507,36 @@ async def codergen_workflow(run_id: str, node_id: str, visit: int, params: dict[
                 add_tokens()
                 return {"aborted": True, "reason": answer.get("message") or signal, "sha": deps.sha,
                         "tokens": tokens, "restarts": restarts, "tool_lines": deps.tool_lines}
-            history = list(deps.messages)
+            history, resume = list(deps.messages), None
         except UnexpectedModelBehavior as exc:
-            add_tokens()
-            out = Outcome.fail(f"the model misbehaved: {exc}")
-            return {"output": out.model_dump(mode="json"), "sha": deps.sha, "tokens": tokens,
-                    "restarts": restarts, "tool_lines": deps.tool_lines}
+            # Usually a reply in plain text where the outcome tool call belongs. Failing the run would throw the
+            # session's work away, so remind the model once, then ask a human.
+            misbehaved += 1
+            resume = OUTPUT_REMINDER.format(error=exc)
+            if misbehaved == 1:
+                await record_event(run_id, node_id, "model_output_retry", {"error": str(exc)[:2000]})
+            else:
+                summary = (f"The model misbehaved again after a reminder: {exc}. Its changes so far are kept. "
+                           "Continue reminds it once more; Steer adds your message.")[:500]
+                ev = await record_trip(run_id, node_id, "model_output", "model_output", 1, {"error": str(exc)[:2000]})
+                answer = await human_pause(run_id, node_id, "model_output", counter, summary=summary,
+                                           signature="model_output", watchdog_event_id=ev)
+                if answer["action"] == "abort_run":
+                    add_tokens()
+                    return {"aborted": True, "reason": answer.get("message") or f"the model misbehaved: {exc}",
+                            "sha": deps.sha, "tokens": tokens, "restarts": restarts, "tool_lines": deps.tool_lines}
+                if answer.get("message"):
+                    resume += f"\n\n[Steering from a human] {answer['message']}"
+            history = list(deps.messages)
     add_tokens()
     output = result.output
     return {"output": output.model_dump(mode="json"), "sha": deps.sha, "tokens": tokens, "restarts": restarts,
             "tool_lines": deps.tool_lines, "kind": "plan" if role == "plan" else "outcome"}
+
+
+OUTPUT_REMINDER = (
+    "Your session stopped because of an error: {error}. Your changes so far are kept. Carry on with the task, and "
+    "when you are done, call the `final_result` tool with your outcome: a reply in plain text is not accepted.")
 
 
 def _compose_prompt(prompt: str, steering: list[str]) -> str:
