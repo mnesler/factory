@@ -183,6 +183,8 @@ async def run_codergen(run_id: str, node: Node, state: dict[str, Any], graph: Gr
 
 async def escalate(run_id: str, node: Node, state: dict[str, Any], trip: Trip, counter: PauseCounter,
                    window: dict[str, Any] | None = None) -> None:
+    if trip.signal == "gate_tamper" and trip.signature in state.setdefault("tamper_allowed", []):
+        return  # a human already let these edits through; Seal restores the locked files either way
     routed = await router_trip(run_id, node.id, trip.signal, trip.signature, trip.severity, trip.detail,
                                window or {}, state["scope"])
     route = routed["route"]
@@ -203,6 +205,10 @@ async def escalate(run_id: str, node: Node, state: dict[str, Any], trip: Trip, c
     elif route == "human":
         answer = await human_pause(run_id, node.id, trip.signal, counter, summary=trip.detail or trip.signal,
                                    signature=trip.signature, watchdog_event_id=routed["watchdog_event_id"])
+        if trip.signal == "gate_tamper" and answer.get("action") == "continue":
+            # Verify ran against the locked versions and Seal puts them back, so asking again about the same files
+            # adds nothing: in tsp-demo-ow M0-4 the same requirements.txt pause came back after every Continue.
+            state["tamper_allowed"].append(trip.signature)
         await apply_router_action(run_id, node, state, answer, counter)
 
 
@@ -477,7 +483,8 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
     state["_router_trips"] = []
     if res["tamper"]:
         trip = Trip("gate_tamper", "tamper:" + ",".join(sorted(res["tamper"])), detail="locked paths modified: "
-                    + ", ".join(res["tamper"]))
+                    + ", ".join(res["tamper"]) + ". Verify used the locked versions and Seal restores them before "
+                    "the PR. Continue lets this through and stops asking about these files; Steer tells the model.")
         state["_router_trips"].append((trip, {"tamper": res["tamper"]}))
     if not res["ok"]:
         state["verify_counts"].append(len(res["failing_ids"]))
