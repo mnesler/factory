@@ -167,8 +167,9 @@ async def run_codergen(run_id: str, node: Node, state: dict[str, Any], graph: Gr
         "lock": state.get("lock"), "scope": state["scope"], "run_context": run_context(node, state, graph),
         "steering": steering, "model_overrides": state.get("model_overrides") or {},
     }
-    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"):
-        handle = await DBOS.start_workflow_async(codergen_workflow, run_id, node.id, n, params)
+    work = await queue("work")
+    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
+        handle = await work.enqueue_async(codergen_workflow, run_id, node.id, n, params)
     res = await handle.get_result()
     state["sha"] = res["sha"]
     for k, v in (res.get("tokens") or {}).items():
