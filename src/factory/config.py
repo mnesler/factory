@@ -45,6 +45,8 @@ class SandboxCfg(BaseModel):
     clean_exclude: list[str] = Field(default_factory=lambda: ["node_modules", ".venv", "target"])
     runtime: str = ""  # docker or podman; auto-detected when empty
     proxy_image: str = "ubuntu/squid:latest"
+    # Host variables the `none` sandbox passes to tool commands, e.g. TEST_DATABASE_URL. Others are dropped.
+    env_passthrough: list[str] = Field(default_factory=list)
 
 
 # Named model lineups. A run picks one with `suite`; `[models] suite` makes one the default for every run, forge runs

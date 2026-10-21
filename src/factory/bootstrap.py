@@ -64,7 +64,7 @@ def _container_sandbox(cfg: Config) -> Any:
 def _none_sandbox(cfg: Config) -> Any:
     from factory.adapters.sandbox_none import NoneSandbox
 
-    return NoneSandbox()
+    return NoneSandbox(tuple(cfg.sandbox.env_passthrough))
 
 
 # ---- Models
