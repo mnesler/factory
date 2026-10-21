@@ -494,6 +494,42 @@ def forge_sync(repo: str | None = typer.Argument(None)) -> None:
     typer.echo(json.dumps(api("POST", "/api/forge/sync", json={"repo": repo}), indent=2))
 
 
+@forge_app.command("copy-repo")
+def forge_copy_repo(
+    source: str = typer.Argument(..., help="Repo to copy, as owner/name."),
+    name: str = typer.Argument(..., help="Name of the new repo (same owner)."),
+    ref: str = typer.Option(..., "--ref", help="Commit, branch or tag the new main starts from."),
+    issues: str = typer.Option("", "--issues", help="Source issues to copy, e.g. 2-8,11. Their numbers are kept."),
+    description: str = typer.Option("", "--description"),
+) -> None:
+    """Copy a repo for a fresh round of runs: code at --ref, labels, hooks, protection, Drone, SonarQube, issues.
+
+    Copied issues are open and carry no factory labels; add factory/ready when you want a run. The new repo is added
+    to \\[forge] repos in config.toml; restart the daemon to watch it. Safe to run again after a failure.
+    """
+    from factory.bootstrap import repo_copier
+    from factory.config import add_forge_repo
+
+    c = cfg()
+    try:
+        target = repo_copier(c, typer.echo).copy(source, name, ref, issue_numbers(issues), description)
+    except Exception as exc:  # HTTP, git and setup failures: the message says which step failed
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    added = add_forge_repo(target, c.home)
+    typer.echo(f"{target} {'added to' if added else 'already in'} [forge] repos in {c.home / 'config.toml'}")
+    typer.echo("Restart the daemon so it watches the new repo, then label an issue factory/ready to start a run.")
+
+
+def issue_numbers(spec: str) -> list[int]:
+    """"2-8,11" -> [2, 3, 4, 5, 6, 7, 8, 11]."""
+    out: set[int] = set()
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        lo, _, hi = part.partition("-")
+        out.update(range(int(lo), int(hi or lo) + 1))
+    return sorted(out)
+
+
 @app.command()
 def releases(app_name: str | None = typer.Argument(None)) -> None:
     """Deployments per environment."""

@@ -51,7 +51,7 @@ repeat failure with no model call.
 | `factory upgrade-runs [--dry-run]` | Migrate runs pending under an older workflow version |
 | `factory memory [list\|show\|retire\|confirm]`, `factory calibrate` | Memory and judge calibration |
 | `factory postmortem RUN_ID`, `factory lessons [list\|show\|accept\|reject\|edit]`, `factory overlays [list\|add\|disable\|enable]` | Post-mortems of failed and costly runs, the lessons they propose, and install-local prompt overlays |
-| `factory onboard OWNER/REPO`, `factory forge sync` | Forge mode |
+| `factory onboard OWNER/REPO`, `factory forge sync`, `factory forge copy-repo` | Forge mode |
 | `factory releases`, `factory incidents` | Release records and incidents |
 | `factory stack up\|down\|status` | The local delivery stack |
 
@@ -162,6 +162,18 @@ uv run pytest                            # everything: engine, crash/restart, up
 FACTORY_TEST_POSTGRES_URL=postgresql://... FACTORY_TEST_STORAGE=postgres uv run pytest
 make lint
 ```
+
+To rerun a set of issues from scratch (to compare model suites, say), copy the demo repo instead of resetting it:
+
+```sh
+factory forge copy-repo factory-admin/tsp-demo-ow tsp-demo-mixed --ref 69ff6c8 --issues 2-8
+```
+
+The copy starts from `--ref` and gets the source's labels, webhook, branch protection, Drone settings (with a
+new `sonar_token`) and SonarQube project. The listed issues come over open, without factory labels and with their
+numbers. The repo is added to `[forge] repos`; restart the daemon, then add `factory/ready` one issue at a time. It
+needs the Gitea and SonarQube admin passwords (`FACTORY_GITEA_ADMIN_PASSWORD`, `FACTORY_SONAR_ADMIN_PASSWORD`, or
+`$FACTORY_HOME/stack-logins.txt`) and `FACTORY_DRONE_TOKEN`.
 
 Model-dependent tests use scripted PydanticAI `FunctionModel`s and the forge, CI and observability tests
 use the `fake` adapters, so the default suite needs no keys or services. Opt-in suites:
