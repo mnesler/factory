@@ -166,10 +166,11 @@ make lint
 To rerun a set of issues from scratch (to compare model suites, say), copy the demo repo instead of resetting it:
 
 ```sh
-factory forge copy-repo factory-admin/tsp-demo-ow tsp-demo-mixed --ref 69ff6c8 --issues 2-8
+factory forge copy-repo factory-admin/tsp-demo-ow tsp-demo-mixed --ref 69ff6c8 --issues 2-8 \
+  --remove tests/acceptance --remove .factory/acceptance
 ```
 
-The copy starts from `--ref` and gets the source's labels, webhook, branch protection, Drone settings (with a
+The copy starts from `--ref` (without the `--remove` paths: here the tests an earlier run locked for the PRD) and gets the source's labels, webhook, branch protection, Drone settings (with a
 new `sonar_token`) and SonarQube project. The listed issues come over open, without factory labels and with their
 numbers. The repo is added to `[forge] repos`; restart the daemon, then add `factory/ready` one issue at a time. It
 needs the Gitea and SonarQube admin passwords (`FACTORY_GITEA_ADMIN_PASSWORD`, `FACTORY_SONAR_ADMIN_PASSWORD`, or

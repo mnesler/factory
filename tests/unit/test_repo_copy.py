@@ -136,10 +136,16 @@ def copier(stack, pushed):
             work.mkdir(parents=True)
             (work / "sonar-project.properties").write_text("sonar.projectKey=acme_demo\nsonar.projectName=acme/demo\n")
             (work / ".drone.yml").write_text(PIPELINE)
+            (work / "tests").mkdir()
+            (work / "tests" / "test_old.py").write_text("def test_old(): pass\n")
+        elif args[2] == "rm":
+            import shutil
+
+            shutil.rmtree(Path(args[1]) / args[-1])
         elif args[2] == "push":
             work = Path(args[1])
             pushed.append((args[-2], (work / "sonar-project.properties").read_text(),
-                           (work / ".drone.yml").read_text()))
+                           (work / ".drone.yml").read_text(), (work / "tests").exists()))
             stack.main.add(NEW)
         elif args[2] == "checkout":
             assert args[-1] == "abc123"
@@ -151,7 +157,7 @@ def copier(stack, pushed):
 
 def test_copy_makes_an_open_untagged_repo_with_the_same_issue_numbers():
     stack, pushed = Stack(), []
-    assert copier(stack, pushed).copy(SRC, "demo-2", "abc123", [3, 4]) == NEW
+    assert copier(stack, pushed).copy(SRC, "demo-2", "abc123", [3, 4], remove=["tests", "missing"]) == NEW
 
     issues = stack.issues[NEW]
     assert [i["number"] for i in issues.values()] == [1, 2, 3, 4]
@@ -160,7 +166,8 @@ def test_copy_makes_an_open_untagged_repo_with_the_same_issue_numbers():
              issues[n]["body"]) for n in (3, 4)] == [
         ("M0-2", "open", ["complexity:simple"], "Depends on #2"), ("M0-3", "open", ["complexity:simple"], "Depends on #3")]
 
-    [(url, props, pipeline)] = pushed
+    [(url, props, pipeline, has_tests)] = pushed
+    assert not has_tests
     assert url == f"http://gitea.test/{NEW}.git"
     assert props == "sonar.projectKey=acme_demo-2\nsonar.projectName=acme/demo-2\n"
     assert pipeline.endswith("kind: signature\nhmac: beef\n\n...\n") and "0bad" not in pipeline

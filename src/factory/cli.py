@@ -501,6 +501,7 @@ def forge_copy_repo(
     ref: str = typer.Option(..., "--ref", help="Commit, branch or tag the new main starts from."),
     issues: str = typer.Option("", "--issues", help="Source issues to copy, e.g. 2-8,11. Their numbers are kept."),
     description: str = typer.Option("", "--description"),
+    remove: list[str] = typer.Option([], "--remove", help="Path to leave out of the new main; repeatable."),
 ) -> None:
     """Copy a repo for a fresh round of runs: code at --ref, labels, hooks, protection, Drone, SonarQube, issues.
 
@@ -512,7 +513,8 @@ def forge_copy_repo(
 
     c = cfg()
     try:
-        target = repo_copier(c, typer.echo).copy(source, name, ref, issue_numbers(issues), description)
+        target = repo_copier(c, typer.echo).copy(source, name, ref, issue_numbers(issues), description,
+                                                    remove)
     except Exception as exc:  # HTTP, git and setup failures: the message says which step failed
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None

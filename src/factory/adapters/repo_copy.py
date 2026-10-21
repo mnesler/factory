@@ -82,13 +82,14 @@ class RepoCopier:
 
     # ------------------------------------------------------------------ steps
 
-    def copy(self, source: str, name: str, ref: str, issues: list[int], description: str = "") -> str:
+    def copy(self, source: str, name: str, ref: str, issues: list[int], description: str = "",
+             remove: list[str] | None = None) -> str:
         owner = source.split("/", 1)[0]
         target = f"{owner}/{name}"
         self.repo(source, target, description)
         token = self.sonar_project(source, target)
         self.drone_repo(source, target, token)
-        self.baseline(source, target, ref)
+        self.baseline(source, target, ref, remove or [])
         self.issues(source, target, issues)
         self.hooks_and_protection(source, target)
         return target
@@ -153,7 +154,7 @@ class RepoCopier:
         self.log(f"Drone {'activated' if repo else 'already active'}: {patch or 'default settings'}"
                  f"{', sonar_token secret set' if sonar_token else ''}")
 
-    def baseline(self, source: str, target: str, ref: str) -> None:
+    def baseline(self, source: str, target: str, ref: str, remove: list[str]) -> None:
         if self.gitea("GET", f"/repos/{target}/branches/main", ok=(404,)) is not None:
             self.log("main exists, baseline skipped")
             return
@@ -162,6 +163,10 @@ class RepoCopier:
             self.git("clone", "-q", f"{self.gitea_url}/{source}.git", str(work))
             self.git("-C", str(work), "checkout", "-q", "-B", "main", ref)
             changed = False
+            for path in remove:  # leftovers of earlier runs, such as tests locked for another goal
+                if (work / path).exists():
+                    self.git("-C", str(work), "rm", "-r", "-q", path)
+                    changed = True
             props = work / "sonar-project.properties"
             if props.exists():
                 new = sonar_properties(props.read_text(), target.replace("/", "_"), target)
@@ -176,7 +181,8 @@ class RepoCopier:
             if changed:
                 self.git("-C", str(work), "-c", f"user.name={self.admin_user}",
                          "-c", f"user.email={self.admin_user}@localhost", "commit", "-q", "-a",
-                         "-m", f"Baseline for {target}: copied from {source} at {ref}")
+                         "-m", f"Baseline for {target}: copied from {source} at {ref}"
+                         + (f", without {', '.join(remove)}" if remove else ""))
             self.git("-C", str(work), "push", "-q", f"{self.gitea_url}/{target}.git", "HEAD:main")
         self.log(f"main pushed from {source}@{ref}")
 
