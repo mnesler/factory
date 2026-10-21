@@ -65,7 +65,9 @@ def test_the_factory_follows_live_config_changes():
     assert f.model_for("codergen").model_name == "z-ai/glm-5.2-20260616"
     assert f.model_for("codergen").settings["openrouter_provider"] == {"ignore": ["CoreWeave"]}
     cfg.blocked_providers = []  # what the Providers page does
-    assert f.model_for("codergen").settings is None
+    assert "openrouter_provider" not in f.model_for("codergen").settings
+    cfg.prompt_cache = ""
+    assert OpenRouterModelFactory(cfg).model_for("codergen").settings is None
 
 
 async def test_routing_reaches_the_openrouter_request():
@@ -89,6 +91,31 @@ async def test_routing_reaches_the_openrouter_request():
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply))))
     await Agent(f.model_for("codergen")).run("hi")
     assert sent[0]["provider"] == {"ignore": ["CoreWeave"]}
+
+
+async def test_prompt_cache_marks_reach_the_openrouter_request():
+    import httpx
+    from openai import AsyncOpenAI
+    from pydantic_ai import Agent
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    sent = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "gen-1", "object": "chat.completion", "created": 0, "model": "anthropic/claude-opus-5.5", "provider": "Anthropic",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+
+    f = OpenRouterModelFactory(ModelsCfg(codergen="anthropic/claude-opus-5.5"))
+    f._provider = OpenRouterProvider(openai_client=AsyncOpenAI(
+        base_url="https://openrouter.test/api/v1", api_key="k",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply))))
+    await Agent(f.model_for("codergen"), instructions="You write code.").run("hi")
+    marked = [m for m in sent[0]["messages"] if isinstance(m["content"], list)
+              and any("cache_control" in part for part in m["content"])]
+    assert {m["role"] for m in marked} == {"system", "user"}, sent[0]["messages"]
 
 
 async def test_token_limits_come_from_openrouter_per_host_and_are_cached():

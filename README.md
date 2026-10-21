@@ -107,7 +107,9 @@ include_content = true               # false keeps prompts and code out of the b
 Put authentication in `OTEL_EXPORTER_OTLP_HEADERS` (for example `Authorization=Basic ...` for Langfuse),
 not in `config.toml`. To try it locally without Docker, run `uvx --from arize-phoenix phoenix serve`, then
 set `endpoint = "http://localhost:6006"`, `metrics = false` and `logs = false` (Phoenix accepts traces only),
-restart the daemon and open http://localhost:6006.
+restart the daemon and open http://localhost:6006. Model calls are in the `default` project; the reconciler's
+once-a-minute ticks go to `factory-background` (`background_project`). Phoenix prices calls from its own table,
+which doesn't know OpenRouter's slugs, so its cost columns stay empty: the Providers page has OpenRouter's cost.
 
 ## Forge mode
 

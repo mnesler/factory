@@ -286,6 +286,7 @@ Factory reports on itself through OpenTelemetry, so any backend that accepts OTL
 
 - **Off by default.** `[telemetry] enabled = true` turns it on. The daemon installs the global tracer, meter and logger providers before `DBOS.launch()`, and exports to `endpoint` (`/v1/traces`, `/v1/metrics`, `/v1/logs`). Authentication headers come from the standard `OTEL_EXPORTER_OTLP_HEADERS` environment variable, never from `config.toml` (Section 3.5).
 - **Traces.** DBOS emits a span for every workflow and step (`enable_otlp`, attribute names in the `semconv` format). PydanticAI emits `invoke_agent`, model request (`chat <model>`) and `execute_tool` spans following the OpenTelemetry GenAI conventions, with token usage. A run is **one trace**: every enqueue inside a run passes the trace context on with `PropagateOtelContext`. Every span started inside a workflow carries `factory.workflow_id`, and inside a run also `factory.run_id` and `session.id` (both the run ID), derived from the workflow ID scheme (Section 5.1). Post-mortems are their own trace with the same `factory.run_id`.
+- **Export.** Model spans also get `llm.model_name`, the model that answered (`gen_ai.request.model` names the role, `role:codergen`). Spans of scheduled workflows (`sched-`, the reconciler's tick) go to the Phoenix project `background_project` through the `openinference.project.name` resource attribute, so they don't bury the runs; other backends ignore it.
 - **HTTP.** FastAPI traces API commands (`POST`), with no per-dependency spans. `GET` and `HEAD` requests (the UI's polling, the live feed, static files) are excluded.
 - **Content.** With `include_content = true` (the default), model spans carry prompts, completions and tool arguments. Turn it off when the backend is not trusted with repository content (Section 21).
 - **Metrics.** PydanticAI's `gen_ai.client.token.usage`, FastAPI's `http.server.*` (FastAPI also traces each API request), plus:
@@ -1625,6 +1626,7 @@ tier1    = "anthropic/claude-haiku-5.5"
 tier2    = "anthropic/claude-sonnet-5.5"
 review   = "anthropic/claude-sonnet-5.5"
 triage   = "anthropic/claude-sonnet-5.5"
+prompt_cache = "5m"                     # OpenRouter cache_control marks: "5m", "1h" or "" for none
 
 [judges]
 enabled = true
@@ -1710,6 +1712,7 @@ metrics = true
 logs = true
 include_content = true           # prompts, completions and tool arguments on model spans
 metric_interval = "30s"
+background_project = "factory-background"  # Phoenix project for scheduled (sched-) workflows; "" for one project
 
 [ui]                             # Section 19.3
 editor_url = ""                  # "open in editor" links; {path} absolute, {line}. Empty: VS Code

@@ -6,7 +6,7 @@ import os
 import re
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -113,6 +113,9 @@ class ModelsCfg(BaseModel):
     # A response cut off at the cap is retried once at the cap, then once with the host's own cap (see RoleModel).
     max_output: int = DEFAULT_MAX_OUTPUT
     max_output_by_model: dict[str, int] = Field(default_factory=dict)  # keyed like `routing`
+    # OpenRouter prompt caching: cache_control marks on instructions, tools and the latest message, so each turn of an
+    # agent loop re-reads the conversation so far from cache. "5m" or "1h" (Anthropic's TTLs); "" sends no marks.
+    prompt_cache: Literal["", "5m", "1h"] = "5m"
 
     @field_validator("suites")
     @classmethod
@@ -261,6 +264,9 @@ class TelemetryCfg(BaseModel):
     metrics: bool = True
     logs: bool = True
     include_content: bool = True  # prompts, completions and tool arguments on model spans
+    # Phoenix project for scheduled background work (the reconciler ticks every minute), so it doesn't bury the runs
+    # in the default project. "" keeps every span in one project.
+    background_project: str = "factory-background"
     metric_interval: str = "30s"
 
 
