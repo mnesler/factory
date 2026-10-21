@@ -90,6 +90,29 @@ def test_disabled_by_default_installs_nothing():
     assert isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider)
 
 
+def test_exported_spans_name_the_model_and_move_scheduled_work_aside():
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from factory.telemetry import _span_exporter
+
+    mem = InMemorySpanExporter()
+    tracer = TracerProvider()
+    tracer.add_span_processor(SimpleSpanProcessor(_span_exporter(mem, "factory-background")))
+    t = tracer.get_tracer("test")
+    t.start_span("chat role:codergen", attributes={"gen_ai.request.model": "role:codergen",
+                                                   "gen_ai.response.model": "z-ai/glm-5.2"}).end()
+    t.start_span("poll_ci", attributes={"factory.workflow_id": "sched-factory-reconciler-2026"}).end()
+    t.start_span("verify", attributes={"factory.workflow_id": "r-1/Verify/1"}).end()
+    model, poll, verify = mem.get_finished_spans()
+    assert model.attributes["llm.model_name"] == "z-ai/glm-5.2"
+    assert model.attributes["gen_ai.request.model"] == "role:codergen"
+    assert poll.resource.attributes["openinference.project.name"] == "factory-background"
+    assert "openinference.project.name" not in verify.resource.attributes
+    assert verify.attributes == {"factory.workflow_id": "r-1/Verify/1"}
+
+
 @pytest.mark.slow
 def test_daemon_exports_traces_metrics_and_logs_over_otlp(tmp_path):
     rx = Receiver()

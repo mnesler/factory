@@ -61,6 +61,50 @@ def _run_id_processor() -> Any:
     return RunIdSpanProcessor()
 
 
+def _span_exporter(exporter: Any, background_project: str) -> Any:
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.sdk.trace.export import SpanExporter
+
+    class FactorySpanExporter(SpanExporter):
+        """Rewrites spans on their way out. Model spans get the model that answered as `llm.model_name`: requests name
+        the role (`role:codergen`), so Phoenix would otherwise show every model under one name. Spans of scheduled
+        workflows (`sched-`) go to `background_project`, since the reconciler's ticks outnumber everything else."""
+
+        def __init__(self) -> None:
+            self._background: dict[int, Resource] = {}
+
+        def export(self, spans: Any) -> Any:
+            return exporter.export([self._rewrite(s) for s in spans])
+
+        def shutdown(self) -> None:
+            exporter.shutdown()
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:
+            return exporter.force_flush(timeout_millis)
+
+        def _rewrite(self, span: ReadableSpan) -> ReadableSpan:
+            attrs = span.attributes or {}
+            model = attrs.get("gen_ai.response.model") if "llm.model_name" not in attrs else None
+            background = bool(background_project) and str(attrs.get("factory.workflow_id", "")).startswith("sched-")
+            if not model and not background:
+                return span
+            resource = span.resource
+            if background:
+                key = id(resource)
+                if key not in self._background:
+                    self._background[key] = resource.merge(
+                        Resource({"openinference.project.name": background_project}))
+                resource = self._background[key]
+            return ReadableSpan(
+                name=span.name, context=span.context, parent=span.parent, resource=resource,
+                attributes={**attrs, "llm.model_name": model} if model else attrs, events=span.events,
+                links=span.links, kind=span.kind, status=span.status, start_time=span.start_time,
+                end_time=span.end_time, instrumentation_scope=span.instrumentation_scope)
+
+    return FactorySpanExporter()
+
+
 def setup(cfg: TelemetryCfg, *, span_exporter: Any = None, metric_reader: Any = None,
           log_exporter: Any = None) -> bool:
     """Install the global providers once per process. The exporters are for tests; by default OTLP/HTTP."""
@@ -81,9 +125,10 @@ def setup(cfg: TelemetryCfg, *, span_exporter: Any = None, metric_reader: Any = 
         if span_exporter is None:
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-            tp.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{base}/v1/traces")))
+            tp.add_span_processor(BatchSpanProcessor(_span_exporter(
+                OTLPSpanExporter(endpoint=f"{base}/v1/traces"), cfg.background_project)))
         else:
-            tp.add_span_processor(SimpleSpanProcessor(span_exporter))
+            tp.add_span_processor(SimpleSpanProcessor(_span_exporter(span_exporter, cfg.background_project)))
         trace.set_tracer_provider(tp)
         _providers["traces"] = tp
     if cfg.metrics:

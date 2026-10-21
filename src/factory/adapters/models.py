@@ -54,8 +54,13 @@ class OpenRouterModelFactory:
         if key not in self._models:
             from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
 
-            settings = OpenRouterModelSettings(openrouter_provider=routing) if routing else None  # type: ignore[typeddict-item]
-            self._models[key] = OpenRouterModel(slug, provider=self._get_provider(), settings=settings)
+            settings: dict[str, Any] = {"openrouter_provider": routing} if routing else {}
+            if ttl := self.cfg.prompt_cache:
+                # Anthropic and Gemini cache only what is marked; hosts that cache on their own ignore the marks.
+                settings.update(openrouter_cache_instructions=ttl, openrouter_cache_tool_definitions=ttl,
+                                openrouter_cache_messages=ttl)
+            self._models[key] = OpenRouterModel(slug, provider=self._get_provider(),
+                                                settings=OpenRouterModelSettings(**settings) if settings else None)
         return self._models[key]
 
     def model_name(self, role: str, overrides: dict[str, str] | None = None) -> str:
