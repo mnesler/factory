@@ -165,6 +165,22 @@ def build_notifier(cfg: Config, forge_handler: Callable[..., None] | None = None
     return CompositeNotifier(parts)
 
 
+def repo_copier(cfg: Config, log: Callable[[str], None]) -> Any:
+    """A RepoCopier for `factory forge copy-repo`, with admin credentials from the environment or the logins file."""
+    import os
+
+    from factory.adapters.repo_copy import RepoCopier, stack_password
+
+    logins = cfg.home / "stack-logins.txt"
+    gitea = os.environ.get("FACTORY_GITEA_ADMIN_PASSWORD") or stack_password(logins, "Gitea")
+    sonar = os.environ.get("FACTORY_SONAR_ADMIN_PASSWORD") or stack_password(logins, "SonarQube")
+    if not gitea:
+        raise ValueError(f"no Gitea admin password: set FACTORY_GITEA_ADMIN_PASSWORD or add it to {logins}")
+    return RepoCopier(cfg.forge.url, cfg.ci.url, cfg.ci.sonar_url, gitea_password=gitea, sonar_password=sonar,
+                      drone_token=os.environ.get("FACTORY_DRONE_TOKEN", ""), bot_user=cfg.forge.bot_user,
+                      webhook_secret=os.environ.get("FACTORY_GITEA_WEBHOOK_SECRET", ""), log=log)
+
+
 def build_container(cfg: Config, **overrides: Any) -> Container:
     """Instantiate the selected adapters. Keyword overrides replace a port's adapter (tests)."""
     from factory.engine.forge_projection import forge_escalation_handler

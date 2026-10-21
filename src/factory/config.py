@@ -311,6 +311,27 @@ class Config(BaseModel):
 SETTINGS_FILE = "settings.toml"
 
 
+def add_forge_repo(repo: str, home: Path | None = None) -> bool:
+    """Add `repo` to `[forge] repos` in config.toml, keeping the rest of the file as written. False if it was there."""
+    path = (home or factory_home()) / "config.toml"
+    text = path.read_text() if path.exists() else ""
+    section = re.search(r"(?ms)^\[forge\][^\n]*\n(.*?)(?=^\[|\Z)", text)
+    if section is None:
+        path.write_text(text + ("\n" if text and not text.endswith("\n") else "") + f'\n[forge]\nrepos = ["{repo}"]\n')
+        return True
+    line = re.search(r'(?ms)^repos\s*=\s*\[(.*?)\]', section.group(1))
+    if line is None:
+        at = section.start(1)
+        path.write_text(text[:at] + f'repos = ["{repo}"]\n' + text[at:])
+        return True
+    current = re.findall(r'"([^"]+)"', line.group(1))
+    if repo in current:
+        return False
+    start, end = section.start(1) + line.start(), section.start(1) + line.end()
+    path.write_text(text[:start] + "repos = [" + ", ".join(f'"{r}"' for r in [*current, repo]) + "]" + text[end:])
+    return True
+
+
 def load_config(home: Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     home = (home or factory_home()).expanduser()
     data: dict[str, Any] = {}
