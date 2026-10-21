@@ -17,8 +17,8 @@ TIMEOUT_NOTE = ("\n[Command timed out after {ms} ms and was terminated. "
                 "If it needs longer, re-run it with a larger timeout_ms (max 600000).]")
 
 
-def minimal_env(home: str) -> dict[str, str]:
-    return {
+def minimal_env(home: str, passthrough: tuple[str, ...] = ()) -> dict[str, str]:
+    env = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": home,
         "LANG": "C.UTF-8",
@@ -26,6 +26,10 @@ def minimal_env(home: str) -> dict[str, str]:
         "TERM": "dumb",
         "CI": "1",
     }
+    for name in passthrough:
+        if name in os.environ:
+            env[name] = os.environ[name]
+    return env
 
 
 async def run_process(argv: list[str], cwd: str | None, env: dict[str, str], timeout_ms: int,
@@ -77,13 +81,16 @@ def _signal_group(pid: int, sig: int) -> None:
 class NoneSandbox:
     name = "none"
 
+    def __init__(self, env_passthrough: tuple[str, ...] = ()) -> None:
+        self.env_passthrough = env_passthrough
+
     def ensure(self, spec: SandboxSpec) -> None:
         spec.work_dir.mkdir(parents=True, exist_ok=True)
         (spec.work_dir.parent / "home").mkdir(exist_ok=True)
 
     async def exec(self, spec: SandboxSpec, command: str, timeout_ms: int = 120_000) -> ExecResult:
         self.ensure(spec)
-        env = minimal_env(str(spec.work_dir.parent / "home"))
+        env = minimal_env(str(spec.work_dir.parent / "home"), self.env_passthrough)
         env["WORK"] = str(spec.work_dir)
         return await run_process(["/bin/sh", "-c", command], str(spec.work_dir), env, timeout_ms)
 
