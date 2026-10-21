@@ -22,7 +22,8 @@ class Stack:
         self.issues = {SRC: {n: {"number": n, "title": f"M0-{n - 1}", "body": f"Depends on #{n - 1}",
                                  "labels": [{"name": "complexity:simple"}, {"name": "factory-state/merged"}],
                                  "state": "closed"} for n in range(2, 5)}}
-        self.hooks = {SRC: [{"type": "gitea", "events": ["push"], "config": {"url": "http://factory/api/hook"}}]}
+        self.hooks = {SRC: [{"type": "gitea", "events": ["push"], "config": {"url": "http://factory/api/hook"}},
+                            {"type": "gitea", "events": ["push"], "config": {"url": "http://drone.test/hook?secret=x"}}]}
         self.protections = {SRC: [{"rule_name": "main", "required_approvals": 0, "created_at": "x"}]}
         self.main: set[str] = set()
         self.drone = {SRC: {"protected": True, "timeout": 60, "active": True}}
@@ -167,7 +168,8 @@ def test_copy_makes_an_open_untagged_repo_with_the_same_issue_numbers():
     assert stack.drone[NEW] == {"active": True, "protected": True, "timeout": 60}
     assert stack.secrets[NEW] == [{"name": "sonar_token", "data": "squ_new", "pull_request": True}]
     assert "acme_demo-2" in stack.sonar and stack.sonar_perms == [("drone-ci", "user"), ("drone-ci", "scan")]
-    assert stack.hooks[NEW][0]["config"] == {"url": "http://factory/api/hook", "content_type": "json", "secret": "hush"}
+    [hook] = stack.hooks[NEW]  # not Drone's: activating the repo in Drone installs that one
+    assert hook["config"] == {"url": "http://factory/api/hook", "content_type": "json", "secret": "hush"}
     assert stack.protections[NEW] == [{"rule_name": "main", "required_approvals": 0}]
     assert {lbl["name"] for lbl in stack.labels[NEW]} == {"complexity:simple", "factory/ready", "factory-state/merged"}
 

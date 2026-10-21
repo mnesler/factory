@@ -71,6 +71,7 @@ class RepoCopier:
                  webhook_secret: str = "", log: Callable[[str], None] = print,
                  transport: httpx.BaseTransport | None = None, git: Callable[..., None] | None = None):
         self.gitea_url = gitea_url.rstrip("/")
+        self.drone_url = drone_url.rstrip("/")
         self.gitea = _Api(f"{self.gitea_url}/api/v1", transport, auth=(admin_user, gitea_password))
         self.drone = _Api(f"{drone_url.rstrip('/')}/api", transport, headers={"Authorization": f"Bearer {drone_token}"})
         self.sonar = _Api(f"{sonar_url.rstrip('/')}/api", transport, auth=("admin", sonar_password)) \
@@ -208,14 +209,15 @@ class RepoCopier:
         have = {h["config"]["url"] for h in self.gitea("GET", f"/repos/{target}/hooks")}
         for h in self.gitea("GET", f"/repos/{source}/hooks"):
             url = h["config"]["url"]
-            if url in have:
+            # Drone installs its own hook, with the repo's own secret, when it activates the repo.
+            if url in have or url.startswith(self.drone_url):
                 continue
             cfg = {"url": url, "content_type": h["config"].get("content_type", "json")}
             if "factory" in url and self.webhook_secret:
                 cfg["secret"] = self.webhook_secret
             self.gitea("POST", f"/repos/{target}/hooks",
                        json={"type": h["type"], "config": cfg, "events": h["events"], "active": True})
-            self.log(f"webhook {url}")
+            self.log(f"webhook {url.split('?', 1)[0]}")  # a query string can carry a secret
         if not self.gitea("GET", f"/repos/{target}/branch_protections"):
             for p in self.gitea("GET", f"/repos/{source}/branch_protections"):
                 self.gitea("POST", f"/repos/{target}/branch_protections",
