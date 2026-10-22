@@ -190,6 +190,25 @@ async def test_implement_sent_back_by_review_sees_the_findings(tmp_home):
         assert "FINDING-ONE: add lacks a docstring" in seen[0] and "calc.py" in seen[0]
 
 
+async def test_the_reviewer_sees_the_locked_tests_it_is_asked_to_judge(tmp_home):
+    """The prompt asks whether the locked tests really test the behavior, but the diff leaves locked files out and
+    the reviewer has no tools: it only saw the mapping."""
+    prompts = []
+
+    def review(m, i):
+        prompts.append("\n".join(str(getattr(p, "content", "")) for msg in m for p in msg.parts))
+        return finish(i, decision="approve", findings=[], rationale="ok")
+
+    script = forge_script()
+    script.review = review
+    async with forge_engine(tmp_home, script) as e:
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        assert (await e.wait(rid, timeout=120))["status"] == "succeeded", e.describe(rid)
+        assert "# Locked acceptance tests" in prompts[0] and "assert add(-1, 1) == 0" in prompts[0]
+        assert "never a blocking finding" in prompts[0]
+
+
 async def test_review_cut_off_at_the_output_limit_is_retried_then_pauses(tmp_home):
     """tsp-demo-mixed 4+1: every review response ran to the output limit and the run failed after a green Verify."""
     from pydantic_ai.messages import ModelResponse, TextPart

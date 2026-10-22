@@ -20,6 +20,7 @@ DEPENDENCY_MANIFESTS = [
     "build.gradle", "build.gradle.kts",
 ]
 REVIEW_DIFF_LIMIT = 120_000
+LOCKED_TESTS_LIMIT = 60_000
 
 
 @DBOS.step()
@@ -50,6 +51,7 @@ async def build_review_input(run_id: str, base_sha: str, sha: str, lock: dict[st
     if len(diff) > REVIEW_DIFF_LIMIT:
         diff = diff[:REVIEW_DIFF_LIMIT] + "\n[diff truncated]"
     mapping_text = ""
+    locked_tests: list[str] = []
     mapping: dict[str, list[str]] = {}
     changed_regression: list[str] = []
     if lock:
@@ -61,6 +63,17 @@ async def build_review_input(run_id: str, base_sha: str, sha: str, lock: dict[st
             mapping = {}
         changed_at_lock = set(await blocking(ws.changed_paths, run_id, lock["base_sha"], lock["lock_sha"]))
         changed_regression = sorted(p for p in lock.get("regression", []) if p in changed_at_lock)
+        # The diff leaves locked files out and the reviewer has no tools, so the tests it judges are shown here.
+        budget = LOCKED_TESTS_LIMIT
+        for path in lock.get("acceptance", []):
+            if path == acceptance_path(lock["key"]) or budget <= 0:
+                continue
+            data = await blocking(ws.read_at, run_id, lock["lock_sha"], path)
+            if data is None:
+                continue
+            text = data.decode(errors="replace")[:budget]
+            budget -= len(text)
+            locked_tests.append(f"## {path}\n```\n{text}\n```" + ("\n[truncated]" if budget <= 0 else ""))
     changed = await blocking(ws.changed_paths, run_id, base_sha, sha)
     manifests = [p for p in changed if matches_any(p, DEPENDENCY_MANIFESTS)]
     unmapped = sorted(cr["id"] for cr in criteria if not mapping.get(cr["id"])) if lock else []
@@ -73,6 +86,8 @@ async def build_review_input(run_id: str, base_sha: str, sha: str, lock: dict[st
          f"{issue['title']}\n\n{issue['body']}\n</untrusted>") if issue else "",
         "# Acceptance criteria\n" + "\n".join(f"- {cr['id']}: {cr['text']}" for cr in criteria),
         f"# Acceptance mapping (locked)\n```toml\n{mapping_text}\n```",
+        ("# Locked acceptance tests (as AuthorAcceptance wrote them; Implement cannot change them)\n"
+         + "\n\n".join(locked_tests)) if locked_tests else "",
         "# Verify summary\n" + ("passed on this SHA" if not verify_failures else json.dumps(verify_failures)[:4000]),
         "# Changed regression tests (edited by AuthorAcceptance, intended behavior changes)\n"
         + ("\n".join(f"- {p}" for p in changed_regression) or "none"),

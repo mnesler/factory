@@ -89,6 +89,8 @@ Check that:
 - dependency changes are justified.
 
 Return `approve`, or `request_changes` with at least one blocking finding. Nits never block.
+The locked acceptance tests are shown so you can judge them, but Implement cannot change them: a problem in a locked
+test is never a blocking finding. Say it in the rationale, for a human.
 State each finding once, in a sentence or two, pointing at the path and line; do not quote the diff back.
 """
 
