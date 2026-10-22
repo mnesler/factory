@@ -10,7 +10,7 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from factory.engine import service
 from factory.testing import ACCEPTANCE_TEST, make_python_repo, verify_toml
 from tests.engine.harness import Engine
-from tests.engine.scripts import IMPLEMENTATION, Script, author, call, calls, outcome, user_text
+from tests.engine.scripts import IMPLEMENTATION, Script, all_text, author, call, calls, outcome, user_text
 
 pytestmark = pytest.mark.asyncio
 
@@ -374,6 +374,45 @@ async def test_implement_that_edits_a_file_and_puts_it_back_changes_nothing(tmp_
         assert len(e.events(rid, "verify")) == 1
         await service.resume(rid, "steer", "fix the add function", pause["pause_id"])
         assert (await e.wait(rid))["status"] == "succeeded"
+
+
+SKIPPING_TEST = '''import os
+
+import pytest
+
+from calc import add
+
+
+def test_add():
+    assert add(2, 3) == 5
+
+
+def test_add_negative():
+    if not os.path.exists("service.up"):
+        pytest.skip("SERVICE_URL is not set")
+    assert add(-1, 1) == 0
+'''
+
+
+async def test_a_skipped_acceptance_test_reaches_implement_with_its_reason(tmp_home, repo):
+    """tsp-demo-mixed 18+1: Implement saw "1 skipped" as green and changed nothing, because nothing said why."""
+    seen = []
+
+    def impl(step, m, i, script):
+        if step == 0 and script.visit("Implement") == 1:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        if step == 0:
+            seen.append(all_text(m) + (i.instructions or ""))
+            return call("write_file", path="service.up", content="")
+        return outcome(i)
+
+    script = Script(Implement=impl, AuthorAcceptance=lambda s, m, i: author(i, m, s, test_body=SKIPPING_TEST))
+    async with Engine(tmp_home, script) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded", e.describe(rid)
+        skip = next(f for f in e.events(rid, "verify")[0]["payload"]["failures"] if f.get("status") == "skip")
+        assert skip["id"] == "tests.test_calc::test_add_negative" and skip["reason"] == "SERVICE_URL is not set"
+        assert "SERVICE_URL is not set" in seen[0] and "counts as failing" in seen[0]
 
 
 async def test_stop_while_waiting_on_a_human(tmp_home, repo):

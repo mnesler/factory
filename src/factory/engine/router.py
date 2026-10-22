@@ -352,7 +352,11 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
 
 def open_problems(ctx: dict[str, Any]) -> list[str]:
     """What the last Verify and Review left for Implement to fix, one line each."""
-    problems = [f"Verify: {f}" for f in ctx.get("verify.failing_ids") or []]
+    skipped = {f["id"]: f.get("reason") or "no reason given" for f in ctx.get("verify.failures") or []
+               if f.get("status") == "skip"}
+    problems = [f"Verify: {t}" + (f" (skipped: {skipped[t]}; a skipped acceptance test counts as failing)"
+                                  if t in skipped else "")
+                for t in ctx.get("verify.failing_ids") or []]
     if ctx.get("review.decision") == "request_changes":
         problems += [f"Review ({f.get('path') or 'general'}): {f.get('message', '')}"
                      for f in ctx.get("review.findings") or [] if f.get("severity") == "blocking"]

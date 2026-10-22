@@ -15,6 +15,7 @@ from factory.domain.gate import (
     make_baseline,
     parse_acceptance,
     parse_junit,
+    parse_junit_skips,
     parse_verify_toml,
     report_status,
 )
@@ -127,6 +128,28 @@ def test_verify_evaluation_rules():
     tolerated = evaluate_verify([res("lint", "lint", 1), res("u", "test", 0, {"t::a": "pass", "r::ok": "pass"})],
                                 mapping, Baseline(tests={"r::ok": "pass"}), tolerated_commands=["lint"])
     assert tolerated.ok
+
+
+def test_a_skipped_acceptance_test_carries_its_reason():
+    """tsp-demo-mixed 18+1: the test skipped for want of Postgres, Implement read "1 skipped" as green twice."""
+    xml = """<testsuites><testsuite name="pytest">
+      <testcase classname="tests.test_api" name="test_restart">
+        <skipped type="pytest.skip" message="DATABASE_URL is not set">tests/test_api.py:9: DATABASE_URL is not set</skipped>
+      </testcase>
+      <testcase classname="tests.test_api" name="test_param[a]"><skipped message="no redis"/></testcase>
+      <testcase classname="tests.test_api" name="test_ok"/>
+    </testsuite></testsuites>"""
+    assert parse_junit_skips(xml) == {"tests.test_api::test_restart": "DATABASE_URL is not set",
+                                      "tests.test_api::test_param[a]": "no redis"}
+    report = parse_junit(xml)
+    run = CommandResult("u", "test", 0, "", report, parse_junit_skips(xml))
+    assert CommandResult.from_dict(run.to_dict()) == run
+    mapping = {"AC1": ["tests.test_api::test_restart", "tests.test_api::test_param", "tests.test_api::test_ok"]}
+    v = evaluate_verify([run], mapping, Baseline())
+    skipped = [f for f in v.failures if f.get("status") == "skip"]
+    assert {f["id"]: f["reason"] for f in skipped} == {"tests.test_api::test_restart": "DATABASE_URL is not set",
+                                                       "tests.test_api::test_param": "no redis"}
+    assert all("counts as failing" in f["note"] for f in skipped)
 
 
 def test_report_less_test_command_is_one_test():
