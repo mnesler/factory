@@ -346,7 +346,7 @@ async def test_restart_at_the_round_cap_starts_implement_again_from_the_locked_t
         assert "Restart" in pause["summary"]
         await service.resume(rid, "restart_node", "try a different approach", pause["pause_id"])
         assert (await e.wait(rid))["status"] == "succeeded", e.describe(rid)
-        assert "try a different approach" in seen[0]
+        assert "try a different approach" in seen[0] and "What to fix" not in seen[0]  # old problems dropped
         files = e.c.workspace.files_at(rid, e.run(rid)["head_sha"])  # rounds 1 and 2 were thrown away
         assert "calc.py" in files and "scratch1.py" not in files and "scratch2.py" not in files
 

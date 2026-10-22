@@ -343,7 +343,7 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
                 # It used to grant more rounds on the same code, like Continue (tsp-demo-mixed 8+1 and 18+1). The
                 # problems the old code left are dropped with it.
                 state["sha"] = state["lock"]["lock_sha"]
-                for key in ("verify.failing_ids", "verify.failures", "review.decision", "review.findings"):
+                for key in PROBLEM_KEYS:
                     ctx.pop(key, None)
                 state["verify_counts"], state["review_sigs"] = [], []
             if answer["action"] in ("steer", "restart_node") and answer.get("message"):
