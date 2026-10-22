@@ -79,6 +79,14 @@ class Engine:
                 raise TimeoutError("condition not met")
             await asyncio.sleep(0.1)
 
+    async def confirm_failure(self, run_id: str) -> dict[str, Any]:
+        """Answer the stage_fail pause with abort_run, which ends the run as failed."""
+        from factory.engine import service
+
+        pause = await self.wait_pause(run_id, "stage_fail")
+        await service.resume(run_id, "abort_run", "", pause["pause_id"])
+        return await self.wait(run_id)
+
     async def wait_pause(self, run_id: str, signal: str | None = None, timeout: float = 60,
                          not_id: str | None = None) -> dict[str, Any]:
         def check() -> dict[str, Any] | None:
