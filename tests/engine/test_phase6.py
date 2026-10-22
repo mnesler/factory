@@ -9,7 +9,7 @@ import pytest
 from factory.engine import service
 from factory.engine.forge_projection import onboard
 from tests.engine.forge_harness import ISSUE_BODY, PY_FILES, REPO, forge_engine
-from tests.engine.scripts import IMPLEMENTATION, call, calls, outcome
+from tests.engine.scripts import IMPLEMENTATION, all_text, call, calls, outcome
 from tests.engine.test_phase5 import forge_script, wait_run, waiting_ci
 
 pytestmark = pytest.mark.asyncio
@@ -20,7 +20,7 @@ async def run_with_ci_failure(tmp_home, step: str, log: str, marker: str):
 
     def impl(s, m, i, script):
         if script.visit("Implement") >= 2 and s == 0:
-            seen.append(marker in (i.instructions or ""))
+            seen.append(marker in all_text(m) + (i.instructions or ""))
             return call("write_file", path="requirements.txt", content="requests==2.32.3\n")
         if s == 0:
             return calls(("write_file", {"path": "calc.py", "content": IMPLEMENTATION}),
