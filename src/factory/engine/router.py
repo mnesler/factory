@@ -281,7 +281,7 @@ async def execute_node(run_id: str, graph: Graph, node: Node, state: dict[str, A
     if t == "check_red":
         return await execute_check_red(run_id, graph, node, state, counter)
     if t == "review":
-        return await execute_review(run_id, node, state)
+        return await execute_review(run_id, node, state, counter)
     if t == "judge":
         from factory.engine.judges import judge_node_workflow
 
@@ -363,10 +363,15 @@ async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str
                           res: dict[str, Any], entry_sha: str) -> dict[str, Any]:
     """An Implement round sent back with open problems must change the code. Otherwise Verify and Review see the same
     SHA again and the run loops to the round cap: tsp-demo-ow M0-4 went eight rounds on one SHA while the model
-    replied "already implemented". Ask once more with the problems spelled out, then ask a human."""
+    replied "already implemented". Ask once more with the problems spelled out, then ask a human.
+
+    Trees are compared, not SHAs: a file edited and put back (a tracked test report rewritten by a test run, in
+    tsp-demo-mixed 8+1 and 18+1) leaves a new SHA with the entry's tree."""
     problems = open_problems(state["ctx"])
+    ws = c().workspace
+    entry_tree = await blocking(ws.tree_of, run_id, entry_sha)
     tries = 1
-    while not res.get("aborted") and res["sha"] == entry_sha and problems:
+    while not res.get("aborted") and problems and await blocking(ws.tree_of, run_id, res["sha"]) == entry_tree:
         if tries == 1:
             state["steering"].append(
                 "Your last turn changed no files, so Verify and Review would see exactly the same code again. These "
@@ -499,7 +504,7 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
                    failure_reason=None if res["ok"] else f"{len(res['failing_ids'])} checks failing")
 
 
-async def execute_review(run_id: str, node: Node, state: dict[str, Any]) -> Outcome:
+async def execute_review(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter) -> Outcome:
     from factory.engine.judges import review_workflow
     from factory.engine.nodes import build_review_input
 
@@ -509,11 +514,29 @@ async def execute_review(run_id: str, node: Node, state: dict[str, Any]) -> Outc
                                             state["ctx"].get("plan.criteria", []),
                                             state["ctx"].get("verify.failures", []))
     review_input["model_overrides"] = state.get("model_overrides") or {}
-    review_input["prompt"] = apply_overlays(review_input["prompt"], state.get("overlays") or [], "review")
+    prompt = f"{node.prompt}\n\n{review_input['prompt']}" if node.prompt else review_input["prompt"]
+    review_input["prompt"] = apply_overlays(prompt, state.get("overlays") or [], "review")
     aux = await queue("aux")
-    with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
-        h = await aux.enqueue_async(review_workflow, run_id, node.id, n, review_input)
-    res = await h.get_result()
+    attempt = 0
+    while True:
+        wf_id = f"{state['wf_base']}/{node.id}/{n}" + (f".{attempt}" if attempt else "")
+        with SetWorkflowID(wf_id), PropagateOtelContext():
+            h = await aux.enqueue_async(review_workflow, run_id, node.id, n, review_input)
+        res = await h.get_result()
+        if "misbehaved" not in res:
+            break
+        # The reviewer misbehaved twice: ask a human rather than fail a run whose gate passed.
+        detail = (f"The reviewer misbehaved again after a reminder: {res['misbehaved']}. "
+                  "Continue runs the review again; Steer adds your message to it.")[:500]
+        routed = await router_trip(run_id, node.id, "model_output", "model_output", 1, detail,
+                                   {"error": res["misbehaved"][:2000]}, state["scope"])
+        answer = await human_pause(run_id, node.id, "model_output", counter, summary=detail,
+                                   signature="model_output", watchdog_event_id=routed["watchdog_event_id"])
+        if answer["action"] == "abort_run":
+            raise Stop(answer.get("message") or f"the reviewer misbehaved: {res['misbehaved']}")
+        if answer.get("message"):
+            review_input["prompt"] += f"\n\n[Steering from a human] {answer['message']}"
+        attempt += 1
     verdict = res["verdict"]
     state["_router_trips"] = []
     if verdict["decision"] == "request_changes":

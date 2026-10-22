@@ -157,6 +157,33 @@ async def test_review_has_fresh_context_and_repeated_findings_trip(tmp_home):
         await e.wait(rid)
 
 
+async def test_review_cut_off_at_the_output_limit_is_retried_then_pauses(tmp_home):
+    """tsp-demo-mixed 4+1: every review response ran to the output limit and the run failed after a green Verify."""
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    prompts = []
+
+    def review(m, i):
+        prompts.append("\n".join(str(getattr(p, "content", "")) for msg in m for p in msg.parts))
+        if len(prompts) <= 6:  # two review attempts of three cut-off responses each
+            return ModelResponse(parts=[TextPart("again " * 50)], finish_reason="length")
+        return finish(i, decision="approve", findings=[], rationale="ok")
+
+    script = forge_script()
+    script.review = review
+    async with forge_engine(tmp_home, script) as e:
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        pause = await e.wait_pause(rid, "model_output")
+        assert pause["node_id"] == "Review" and "cut off at the output limit" in pause["summary"]
+        assert "Return `approve`, or `request_changes`" in prompts[0]  # the node's instructions reach the reviewer
+        assert "Keep the verdict short" not in prompts[0] and "Keep the verdict short" in prompts[3]
+        assert len(e.events(rid, "model_output_retry")) == 1
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        assert (await e.wait(rid, timeout=120))["status"] == "succeeded", e.describe(rid)
+        assert len(prompts) == 7
+
+
 async def test_locked_test_edit_never_reaches_the_pr_branch(tmp_home):
     def impl(step, m, i):
         if step == 0:

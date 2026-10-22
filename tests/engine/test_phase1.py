@@ -350,6 +350,32 @@ async def test_implement_that_changes_nothing_is_asked_again_then_pauses(tmp_hom
         assert e.run(rid)["round"] == 2
 
 
+async def test_implement_that_edits_a_file_and_puts_it_back_changes_nothing(tmp_home, repo):
+    """tsp-demo-mixed 8+1 and 18+1: test runs rewrote a tracked report and the agent put it back, so every round got
+    a new SHA with the same tree, and the unchanged code went back through Verify until the round cap."""
+    wrong = "def add(a, b):\n    return 0\n"
+
+    def impl(step, m, i, script):
+        v = script.visit("Implement")
+        if v == 1 and step == 0:
+            return call("write_file", path="calc.py", content=wrong)
+        if v in (2, 3) and step == 0:
+            return call("write_file", path="calc.py", content=wrong + "# scratch\n")
+        if v in (2, 3) and step == 1:
+            return call("write_file", path="calc.py", content=wrong)
+        if v == 4 and step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i, notes="already implemented")
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "no_change")
+        assert "changed no files in 2 tries" in pause["summary"]
+        assert len(e.events(rid, "verify")) == 1
+        await service.resume(rid, "steer", "fix the add function", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+
+
 async def test_stop_while_waiting_on_a_human(tmp_home, repo):
     async with Engine(tmp_home, Script()) as e:
         rid = await e.start(repo=str(repo), approve_plan=True)
