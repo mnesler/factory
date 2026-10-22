@@ -323,13 +323,22 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
     if node.role == "implement":
         rnd = int(ctx.get("internal.round", 0)) + 1
         while rnd > state["round_cap"]:
-            trip = Trip("round_cap", "round_cap", detail=f"{rnd - 1} rounds used of a cap of {state['round_cap']}")
+            trip = Trip("round_cap", "round_cap", detail=(
+                f"{rnd - 1} rounds used of a cap of {state['round_cap']}. Continue grants more rounds on this code; "
+                "Restart throws Implement's work away and starts it again from the locked tests."))
             routed = await router_trip(run_id, node.id, "round_cap", "round_cap", 1, trip.detail, {}, state["scope"])
             answer = await human_pause(run_id, node.id, "round_cap", counter, summary=trip.detail,
                                        signature="round_cap", watchdog_event_id=routed["watchdog_event_id"])
             if answer["action"] == "abort_run":
                 raise Stop(answer.get("message") or "round cap")
             state["round_cap"] += state["round_cap_base"]
+            if answer["action"] == "restart_node" and state.get("lock"):
+                # It used to grant more rounds on the same code, like Continue (tsp-demo-mixed 8+1 and 18+1). The
+                # problems the old code left are dropped with it.
+                state["sha"] = state["lock"]["lock_sha"]
+                for key in ("verify.failing_ids", "verify.failures", "review.decision", "review.findings"):
+                    ctx.pop(key, None)
+                state["verify_counts"], state["review_sigs"] = [], []
             if answer["action"] in ("steer", "restart_node") and answer.get("message"):
                 state["steering"].append(answer["message"])
         ctx["internal.round"] = rnd

@@ -326,6 +326,31 @@ async def test_round_cap_escalates_and_continue_grants_more(tmp_home, repo):
         assert e.run(rid)["round"] == 3 and e.run(rid)["round_cap"] == 4
 
 
+async def test_restart_at_the_round_cap_starts_implement_again_from_the_locked_tests(tmp_home, repo):
+    """tsp-demo-mixed 8+1 and 18+1: Restart at the round cap only granted more rounds on the same code."""
+    seen = []
+
+    def impl(step, m, i, script):
+        v = script.visit("Implement")
+        if step == 0 and v == 3:
+            seen.append(all_text(m))
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        if step == 0:
+            return calls(("write_file", {"path": "calc.py", "content": f"def add(a, b):\n    return {v}\n"}),
+                         ("write_file", {"path": f"scratch{v}.py", "content": "x = 1\n"}))
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl), config={"rounds": {"default": 2}}) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "round_cap")
+        assert "Restart" in pause["summary"]
+        await service.resume(rid, "restart_node", "try a different approach", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded", e.describe(rid)
+        assert "try a different approach" in seen[0]
+        files = e.c.workspace.files_at(rid, e.run(rid)["head_sha"])  # rounds 1 and 2 were thrown away
+        assert "calc.py" in files and "scratch1.py" not in files and "scratch2.py" not in files
+
+
 async def test_implement_that_changes_nothing_is_asked_again_then_pauses(tmp_home, repo):
     seen = []
 
