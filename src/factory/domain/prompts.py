@@ -37,7 +37,9 @@ Write the acceptance tests for the plan. You have never seen and must not write 
 
 Write:
 1. Acceptance tests: at least one per acceptance criterion. They must exercise observable behavior and must fail
-   until the feature is implemented. Never write tests that pass trivially.
+   until the feature is implemented. Never write tests that pass trivially. A test that skips when Factory runs it is
+   rejected: import the code under test normally (not with importorskip). A skip condition on the environment (for
+   CI) is fine only if it is false in this sandbox.
 2. `{acceptance_file}`: a TOML file mapping each criterion ID to the IDs of the tests that cover it:
 
        [criteria]

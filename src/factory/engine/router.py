@@ -462,15 +462,25 @@ async def execute_check_red(run_id: str, graph: Graph, node: Node, state: dict[s
                "checkred.invalid": res.get("invalid", [])}
     if res["result"] in ("vacuous", "invalid"):
         state["budgets"]["checkred"] += 1
+        # Only skips left: the implementation may yet make them run (a module it adds, a file it writes), so a human
+        # may let them through. Anything else invalid cannot be fixed by Implement.
+        only_skips = res["result"] == "invalid" and len(res.get("skipped") or {}) == len(res.get("invalid", []))
         if state["budgets"]["checkred"] >= budget:
             detail = f"CheckRed returned {res['result']} {state['budgets']['checkred']} times: " + \
                      "; ".join(res.get("passing", []) + res.get("invalid", []))[:400]
+            if only_skips:
+                detail += (". Continue goes on to Implement with these tests as they are; Steer sends them back "
+                           "to AuthorAcceptance with your message.")
             routed = await router_trip(run_id, node.id, "checkred", "checkred", 1, detail, res, state["scope"])
             answer = await human_pause(run_id, node.id, "checkred", counter, summary=detail, signature="checkred",
                                        watchdog_event_id=routed["watchdog_event_id"])
             if answer["action"] == "abort_run":
                 raise Stop(answer.get("message") or "checkred")
             state["budgets"]["checkred"] = 0
+            if only_skips and answer["action"] == "continue":
+                updates["checkred.result"] = "red"
+                return Outcome(status=StageStatus.SUCCESS, context_updates=updates,
+                               notes="checkred: skipped tests accepted by a human")
             if answer.get("message"):
                 state["steering"].append(answer["message"])
         if res["result"] == "vacuous":
@@ -479,6 +489,11 @@ async def execute_check_red(run_id: str, graph: Graph, node: Node, state: dict[s
         else:
             state["steering"].append("CheckRed found the acceptance mapping invalid: "
                                      + "; ".join(res.get("invalid", [])))
+        if res.get("skipped"):
+            state["steering"].append(
+                "An acceptance test must fail until the feature exists, not skip: Verify counts a skip as a failure. "
+                "Import the code under test normally rather than with importorskip. If a test skips because this "
+                "sandbox lacks something (a service, a tool, a variable), say what in your notes.")
     return Outcome(status=StageStatus.SUCCESS, context_updates=updates, notes=f"checkred {res['result']}")
 
 
