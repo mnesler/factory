@@ -47,7 +47,12 @@ MAX_HISTORY_TOOL_LINES = 200
 
 
 class Stop(Exception):
-    """abort_run: the run ends with status `stopped` (Section 11.6)."""
+    """abort_run: the run ends with status `stopped` (Section 11.6), or `failed` when the human confirms a stage's
+    failure."""
+
+    def __init__(self, reason: str, status: str = STOPPED):
+        super().__init__(reason)
+        self.status = status
 
 
 class Goto(Exception):
@@ -366,13 +371,13 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
         # human can fix (a missing service) or only meaning to retry (tsp-demo 2+5, tsp-demo-ow 2+1), so ask.
         reason = outcome.failure_reason or outcome.notes or "no reason given"
         detail = (f"{node.id} reported FAIL: {reason}. Continue runs it again; Steer runs it again with your "
-                  "message.")[:500]
+                  "message; Abort ends the run as failed.")[:500]
         routed = await router_trip(run_id, node.id, "stage_fail", "stage_fail", 1, detail, {"reason": reason[:2000]},
                                    state["scope"])
         answer = await human_pause(run_id, node.id, "stage_fail", counter, summary=detail, signature="stage_fail",
                                    watchdog_event_id=routed["watchdog_event_id"])
         if answer["action"] == "abort_run":
-            raise Stop(answer.get("message") or f"{node.id} failed: {reason}")
+            raise Stop(answer.get("message") or f"{node.id} failed: {reason}", FAILED)
         if answer.get("message"):
             state["steering"].append(answer["message"])
         res = await run_codergen(run_id, node, state, graph)
@@ -687,7 +692,7 @@ async def route(run_id: str, graph: Graph, state: dict[str, Any], node_id: str, 
                 await wait_for_judges(run_id, state["wf_base"])
                 await drain_at_router(run_id, node, state, counter)
             except Stop as exc:
-                return {"status": STOPPED, "reason": str(exc), "state": state}
+                return {"status": exc.status, "reason": str(exc), "state": state}
             except Goto as g:
                 if g.sha:
                     state["sha"] = g.sha
@@ -702,7 +707,7 @@ async def route(run_id: str, graph: Graph, state: dict[str, Any], node_id: str, 
             try:
                 await check_exit_checks(run_id, graph, node, state, counter, at_exit=True)
             except Stop as exc:
-                return {"status": STOPPED, "reason": str(exc), "state": state}
+                return {"status": exc.status, "reason": str(exc), "state": state}
             return {"status": SUCCEEDED, "next": node_id, "state": state}
 
         ctx["current_node"] = node_id
@@ -717,7 +722,7 @@ async def route(run_id: str, graph: Graph, state: dict[str, Any], node_id: str, 
             outcome = await execute_node(run_id, graph, node, state, counter)
         except Stop as exc:
             state.pop("_router_trips", None)
-            return {"status": STOPPED, "reason": str(exc), "state": state}
+            return {"status": exc.status, "reason": str(exc), "state": state}
         except Goto as g:
             state.pop("_router_trips", None)
             if g.sha:
@@ -744,7 +749,7 @@ async def route(run_id: str, graph: Graph, state: dict[str, Any], node_id: str, 
                 await escalate(run_id, node, state, trip, counter, window)
             await drain_at_router(run_id, node, state, counter)
         except Stop as exc:
-            return {"status": STOPPED, "reason": str(exc), "state": state}
+            return {"status": exc.status, "reason": str(exc), "state": state}
         except Goto as g:
             if g.sha:
                 state["sha"] = g.sha
@@ -764,7 +769,7 @@ async def route(run_id: str, graph: Graph, state: dict[str, Any], node_id: str, 
                 await wait_for_judges(run_id, state["wf_base"])
                 await drain_at_router(run_id, node, state, counter)
             except Stop as exc:
-                return {"status": STOPPED, "reason": str(exc), "state": state}
+                return {"status": exc.status, "reason": str(exc), "state": state}
             except Goto as g:
                 if g.sha:
                     state["sha"] = g.sha

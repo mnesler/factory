@@ -315,14 +315,14 @@ async def test_failed_run_is_not_restarted_until_relabelled(tmp_home):
                                                                                      failure_reason="no"))) as e:
         issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
         rid = await wait_run(e, issue.number)
-        assert (await e.wait(rid))["status"] == "failed"
+        assert (await e.confirm_failure(rid))["status"] == "failed"
         await reconciler.trigger(REPO, "again")
         await asyncio.sleep(1)
         assert len(e.c.storage.runs.list()) == 1
         e.forge.human_label(REPO, issue.number, ["factory/ready"], [])
         rid2 = await wait_run(e, issue.number, attempt=2)
         assert rid2 == "acme+api+1+2"
-        await e.wait(rid2)
+        await e.confirm_failure(rid2)
 
 
 async def test_run_ids_do_not_collide():

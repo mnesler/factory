@@ -229,7 +229,7 @@ async def test_implement_fail_is_never_routed_to_verify_and_asks_a_human(tmp_hom
         assert pause["actions"] == ["continue", "steer", "abort_run"]
         await service.resume(rid, "abort_run", "", pause["pause_id"])
         res = await e.wait(rid)
-        assert res["status"] == "stopped" and "cannot do it" in res["reason"]
+        assert res["status"] == "failed" and "cannot do it" in res["reason"]  # the human confirmed the failure
         assert "Verify" not in e.node_sequence(rid)
 
 
