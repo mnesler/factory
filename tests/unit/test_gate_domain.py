@@ -152,6 +152,14 @@ def test_a_skipped_acceptance_test_carries_its_reason():
     assert all("counts as failing" in f["note"] for f in skipped)
 
 
+def test_a_skipped_acceptance_test_is_not_red():
+    """tsp-demo-mixed 18+1: CheckRed took a test skipped for want of Postgres as red; Verify could never pass it."""
+    run = CommandResult("u", "test", 0, "", {"t::a": "fail", "t::b[x]": "skip"}, {"t::b[x]": "DATABASE_URL is not set"})
+    r = classify_check_red({"AC1": ["t::a", "t::b"]}, ["AC1"], [run], [])
+    assert r.result == "invalid" and r.skipped == {"t::b": "DATABASE_URL is not set"}
+    assert r.invalid == ["test t::b skipped before any implementation (DATABASE_URL is not set)"]
+
+
 def test_report_less_test_command_is_one_test():
     b = make_baseline([res("smoke", "test", 0)], [])
     assert b.tests == {"smoke": "pass"}

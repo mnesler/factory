@@ -415,6 +415,49 @@ async def test_a_skipped_acceptance_test_reaches_implement_with_its_reason(tmp_h
         assert "SERVICE_URL is not set" in seen[0] and "counts as failing" in seen[0]
 
 
+# The code under test is imported inside each test, so the module collects before any implementation and the second
+# test skips at CheckRed, as tsp-demo-mixed 18+1's did for want of Postgres.
+SKIPPING_AT_CHECKRED = '''import os
+
+import pytest
+
+
+def test_add():
+    from calc import add
+    assert add(2, 3) == 5
+
+
+def test_add_negative():
+    if not os.environ.get("SERVICE_URL"):
+        pytest.skip("SERVICE_URL is not set")
+    from calc import add
+    assert add(-1, 1) == 0
+'''
+
+
+async def test_a_test_that_skips_at_checkred_goes_back_then_to_a_human(tmp_home, repo):
+    """tsp-demo-mixed 18+1: CheckRed took a skipped test as red, and it could never pass Verify."""
+    authored = []
+
+    def aa(step, m, i):
+        if step == 0:
+            authored.append(all_text(m))
+        return author(i, m, step, test_body=SKIPPING_AT_CHECKRED)
+
+    async with Engine(tmp_home, Script(AuthorAcceptance=aa), config={"rounds": {"default": 1}}) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "checkred")
+        assert [ev["payload"]["result"] for ev in e.events(rid, "check_red")] == ["invalid", "invalid"]
+        assert "test_add_negative skipped before any implementation (SERVICE_URL is not set)" in pause["summary"]
+        assert "Continue goes on to Implement" in pause["summary"]
+        assert len(authored) == 2 and "SERVICE_URL is not set" in authored[1] and "not skip" in authored[1]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        await e.wait_pause(rid, "round_cap")  # let through; Verify still fails the skip
+        assert "Verify" in e.node_sequence(rid)
+        await service.stop(rid)
+        await e.wait(rid)
+
+
 def big_plan(step, messages, info):
     """A plan the size of a real one: tsp-demo's tasks and build notes ran to several KB each."""
     return finish(info, tasks=[f"Task {n}: write calc.add, then run every check from the repository root" * 4
