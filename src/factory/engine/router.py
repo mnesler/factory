@@ -361,6 +361,24 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
     if res.get("aborted"):
         raise Stop(res.get("reason") or "aborted")
     outcome = outcome_from(res)
+    while outcome.status == StageStatus.FAIL and node.role in ("author_acceptance", "implement"):
+        # These stages have no edge for a failure, so a FAIL used to end the run. A model reports FAIL for what a
+        # human can fix (a missing service) or only meaning to retry (tsp-demo 2+5, tsp-demo-ow 2+1), so ask.
+        reason = outcome.failure_reason or outcome.notes or "no reason given"
+        detail = (f"{node.id} reported FAIL: {reason}. Continue runs it again; Steer runs it again with your "
+                  "message.")[:500]
+        routed = await router_trip(run_id, node.id, "stage_fail", "stage_fail", 1, detail, {"reason": reason[:2000]},
+                                   state["scope"])
+        answer = await human_pause(run_id, node.id, "stage_fail", counter, summary=detail, signature="stage_fail",
+                                   watchdog_event_id=routed["watchdog_event_id"])
+        if answer["action"] == "abort_run":
+            raise Stop(answer.get("message") or f"{node.id} failed: {reason}")
+        if answer.get("message"):
+            state["steering"].append(answer["message"])
+        res = await run_codergen(run_id, node, state, graph)
+        if res.get("aborted"):
+            raise Stop(res.get("reason") or "aborted")
+        outcome = outcome_from(res)
     if node.role == "author_acceptance" and outcome.status.succeeded:
         state["lock"] = await gate_steps.record_lock(run_id, state["base_sha"], state["sha"], state["acceptance_key"])
     return outcome
