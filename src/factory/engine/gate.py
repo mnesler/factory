@@ -126,6 +126,7 @@ async def check_red(run_id: str, base_sha: str, lock_d: dict[str, Any], criteria
     classified = classify_check_red(mapping, criteria, results, lock.acceptance)
     out = {
         "result": classified.result, "passing": classified.passing, "invalid": classified.invalid,
+        "skipped": classified.skipped,
         "baseline": baseline.model_dump(), "baseline_failing": baseline.failing_commands(),
         "commands": [{"name": r.name, "exit_code": r.exit_code, "output": r.output[-3000:]} for r in results],
         "baseline_commands": [{"name": r.name, "exit_code": r.exit_code, "output": r.output[-3000:]}

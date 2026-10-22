@@ -50,6 +50,59 @@ def _ci_failures(failures: list[dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
+PROBLEM_KEYS = ("verify.failing_ids", "verify.failures", "review.decision", "review.findings", "ci.result",
+                "ci.failures", "merge.conflicts")
+OUTPUT_TAIL = 4_000
+COMMAND_TAIL = 1_500
+
+
+def _tail(text: str, n: int) -> str:
+    return text if len(text) <= n else "... " + text[len(text) - n:]
+
+
+def what_to_fix(ctx: Mapping[str, Any]) -> str:
+    """What the last Verify, Review, CI run and merge left open, in full. It goes into Implement's prompt rather than
+    the run context, whose budget a real plan fills: in all 46 recorded retry rounds the trimming dropped these."""
+    parts = []
+    failing = ctx.get("verify.failing_ids") or []
+    if failing:
+        failures = ctx.get("verify.failures") or []
+        lines = ["Verify failed on these checks:"]
+        for f in failures:
+            kind, tid = f.get("kind"), f.get("id")
+            if kind in ("build", "lint", "config"):
+                lines.append(f"- {tid}, which failed with:\n{_tail(str(f.get('output', '')), COMMAND_TAIL)}")
+            elif kind == "acceptance" and f.get("status") == "skip":
+                lines.append(f"- {tid}: skipped ({f.get('reason') or 'no reason given'}); {f.get('note', '')}")
+            elif kind == "acceptance":
+                lines.append(f"- {tid}: {f.get('status')}")
+            elif kind == "regression":
+                lines.append(f"- {tid}: {f.get('status')}, but {f.get('baseline')} before this change (a regression)")
+        listed = {f.get("id") for f in failures}
+        lines += [f"- {tid}" for tid in failing if tid not in listed]
+        output = next((f.get("output", "") for f in failures if f.get("kind") == "output"), "")
+        if output:
+            lines.append(f"The end of the test output:\n{_tail(str(output), OUTPUT_TAIL)}")
+        parts.append("\n".join(lines))
+    if ctx.get("review.decision") == "request_changes":
+        lines = ["Review requested changes:"]
+        for f in ctx.get("review.findings") or []:
+            if f.get("severity") != "blocking":
+                continue
+            where = f.get("path") or "general"
+            if f.get("path") and f.get("line"):
+                where += f":{f['line']}"
+            lines.append(f"- {where}: {f.get('message', '')}")
+        parts.append("\n".join(lines))
+    if ctx.get("ci.result") == "failure" and ctx.get("ci.failures"):
+        parts.append("CI failed. The end of each failed step's log:\n" + _ci_failures(ctx["ci.failures"]))
+    if ctx.get("merge.conflicts"):
+        parts.append("Merging the base branch conflicts in:\n" + "\n".join(f"- {p}" for p in ctx["merge.conflicts"]))
+    if not parts:
+        return ""
+    return "## What to fix\nYou were sent back with these problems open. Fix them all.\n\n" + "\n\n".join(parts)
+
+
 def render(mode: str, hist: History, ctx: Mapping[str, Any]) -> str:
     header = [f"Goal: {hist.goal}", f"Run: {hist.run_id}"]
     if mode == "truncate":

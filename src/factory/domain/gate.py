@@ -255,6 +255,16 @@ class CheckRedResult:
     result: str  # red | vacuous | invalid
     passing: list[str] = field(default_factory=list)
     invalid: list[str] = field(default_factory=list)
+    skipped: dict[str, str] = field(default_factory=dict)  # skipped acceptance test ID -> why
+
+
+def collect_skips(results: Iterable[CommandResult]) -> dict[str, str]:
+    return {t: why for r in results if r.skips for t, why in r.skips.items()}
+
+
+def skip_reason(skips: Mapping[str, str], test_id: str) -> str:
+    """Why a test skipped; a bare parametrized ID takes its first skipped case's reason."""
+    return skips.get(test_id) or next((why for t, why in skips.items() if t.startswith(test_id + "[")), "")
 
 
 def classify_check_red(
@@ -280,8 +290,13 @@ def classify_check_red(
     if missing:
         invalid.extend(f"test {t} is absent from the report" for t in missing
                        if not _compile_failure(t, results, acceptance_paths))
+    # A skip is not red: Verify fails a skipped acceptance test, so one that skips for want of something the sandbox
+    # lacks can never pass (tsp-demo-mixed 18+1, no Postgres).
+    skips = collect_skips(results)
+    skipped = {t: skip_reason(skips, t) or "no reason given" for t in ids if report_status(tests, t) == "skip"}
+    invalid.extend(f"test {t} skipped before any implementation ({why})" for t, why in skipped.items())
     if invalid:
-        return CheckRedResult("invalid", invalid=invalid)
+        return CheckRedResult("invalid", invalid=invalid, skipped=skipped)
     return CheckRedResult("red")
 
 
@@ -341,14 +356,13 @@ def evaluate_verify(
     tests = collect_tests(results)
     outputs = {r.name: r.output for r in results if r.kind == "test"}
     test_output = "\n".join(outputs.values())
-    skips = {t: why for r in results if r.skips for t, why in r.skips.items()}
+    skips = collect_skips(results)
     for tid in acceptance_ids(mapping):
         status = report_status(tests, tid) or "missing"
         if status != "pass":
             failure: dict[str, Any] = {"kind": "acceptance", "id": tid, "status": status}
             if status == "skip":
-                failure["reason"] = skips.get(tid) or next(
-                    (why for t, why in skips.items() if t.startswith(tid + "[")), "")
+                failure["reason"] = skip_reason(skips, tid)
                 failure["note"] = SKIP_NOTE
             failures.append(failure)
             failing.add(tid)

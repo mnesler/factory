@@ -10,7 +10,7 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from factory.engine import service
 from factory.testing import ACCEPTANCE_TEST, make_python_repo, verify_toml
 from tests.engine.harness import Engine
-from tests.engine.scripts import IMPLEMENTATION, Script, all_text, author, call, calls, outcome, user_text
+from tests.engine.scripts import IMPLEMENTATION, Script, all_text, author, call, calls, finish, outcome, user_text
 
 pytestmark = pytest.mark.asyncio
 
@@ -438,6 +438,78 @@ async def test_a_skipped_acceptance_test_reaches_implement_with_its_reason(tmp_h
         skip = next(f for f in e.events(rid, "verify")[0]["payload"]["failures"] if f.get("status") == "skip")
         assert skip["id"] == "tests.test_calc::test_add_negative" and skip["reason"] == "SERVICE_URL is not set"
         assert "SERVICE_URL is not set" in seen[0] and "counts as failing" in seen[0]
+
+
+# The code under test is imported inside each test, so the module collects before any implementation and the second
+# test skips at CheckRed, as tsp-demo-mixed 18+1's did for want of Postgres.
+SKIPPING_AT_CHECKRED = '''import os
+
+import pytest
+
+
+def test_add():
+    from calc import add
+    assert add(2, 3) == 5
+
+
+def test_add_negative():
+    if not os.environ.get("SERVICE_URL"):
+        pytest.skip("SERVICE_URL is not set")
+    from calc import add
+    assert add(-1, 1) == 0
+'''
+
+
+async def test_a_test_that_skips_at_checkred_goes_back_then_to_a_human(tmp_home, repo):
+    """tsp-demo-mixed 18+1: CheckRed took a skipped test as red, and it could never pass Verify."""
+    authored = []
+
+    def aa(step, m, i):
+        if step == 0:
+            authored.append(all_text(m))
+        return author(i, m, step, test_body=SKIPPING_AT_CHECKRED)
+
+    async with Engine(tmp_home, Script(AuthorAcceptance=aa), config={"rounds": {"default": 1}}) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "checkred")
+        assert [ev["payload"]["result"] for ev in e.events(rid, "check_red")] == ["invalid", "invalid"]
+        assert "test_add_negative skipped before any implementation (SERVICE_URL is not set)" in pause["summary"]
+        assert "Continue goes on to Implement" in pause["summary"]
+        assert len(authored) == 2 and "SERVICE_URL is not set" in authored[1] and "not skip" in authored[1]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        await e.wait_pause(rid, "round_cap")  # let through; Verify still fails the skip
+        assert "Verify" in e.node_sequence(rid)
+        await service.stop(rid)
+        await e.wait(rid)
+
+
+def big_plan(step, messages, info):
+    """A plan the size of a real one: tsp-demo's tasks and build notes ran to several KB each."""
+    return finish(info, tasks=[f"Task {n}: write calc.add, then run every check from the repository root" * 4
+                               for n in range(20)],
+                  build="Run every check from the repository root, in the project's virtualenv. " * 100,
+                  criteria=[{"id": "AC1", "text": "add returns the sum of two integers", "source": "derived"}])
+
+
+async def test_implement_sent_back_by_verify_sees_what_failed(tmp_home, repo):
+    """In all 46 recorded retry rounds Implement's context held none of what sent it back: a real plan filled the
+    run context's budget, and trimming dropped the oldest values first, the Verify results among them."""
+    seen = []
+
+    def impl(step, m, i, script):
+        if step == 0 and script.visit("Implement") == 1:
+            return call("write_file", path="calc.py", content="def add(a, b):\n    return a - b\n")
+        if step == 0:
+            seen.append(all_text(m) + (i.instructions or ""))
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    script = Script(Plan=big_plan, Implement=impl)
+    async with Engine(tmp_home, script) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded", e.describe(rid)
+        assert "tests.test_calc::test_add" in seen[0] and "tests.test_calc::test_add_negative" in seen[0]
+        assert "assert -1 == 5" in seen[0]  # the failure itself, from the test output
 
 
 async def test_stop_while_waiting_on_a_human(tmp_home, repo):
