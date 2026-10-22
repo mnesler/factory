@@ -218,13 +218,39 @@ async def test_baseline_red_escalates_and_continue_tolerates(tmp_home, tmp_path)
         assert (await e.wait(rid))["status"] == "succeeded"
 
 
-async def test_implement_fail_is_never_routed_to_verify(tmp_home, repo):
+async def test_implement_fail_is_never_routed_to_verify_and_asks_a_human(tmp_home, repo):
+    """A FAIL used to end the run outright: in tsp-demo 2+5 and tsp-demo-ow 2+1 the model's FAIL said it was
+    retrying, and the run was over."""
     async with Engine(tmp_home, Script(Implement=lambda s, m, i: outcome(i, status="FAIL",
                                                                          failure_reason="cannot do it"))) as e:
         rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "stage_fail")
+        assert pause["node_id"] == "Implement" and "cannot do it" in pause["summary"]
+        assert pause["actions"] == ["continue", "steer", "abort_run"]
+        await service.resume(rid, "abort_run", "", pause["pause_id"])
         res = await e.wait(rid)
-        assert res["status"] == "failed" and "cannot do it" in res["reason"]
+        assert res["status"] == "failed" and "cannot do it" in res["reason"]  # the human confirmed the failure
         assert "Verify" not in e.node_sequence(rid)
+
+
+async def test_steer_after_a_stage_fail_runs_the_stage_again(tmp_home, repo):
+    seen = []
+
+    def impl(step, m, i, script):
+        if script.visit("Implement") == 1:
+            return outcome(i, status="FAIL", failure_reason="DATABASE_URL is not set in this sandbox")
+        if step == 0:
+            seen.append(all_text(m))
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "stage_fail")
+        await service.resume(rid, "steer", "it is set now; carry on", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded", e.describe(rid)
+        assert "it is set now; carry on" in seen[0]
+        assert e.run(rid)["round"] == 1  # running the stage again is not another round
 
 
 async def test_regression_baseline(tmp_home, tmp_path):

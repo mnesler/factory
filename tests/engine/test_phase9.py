@@ -51,7 +51,7 @@ async def test_failed_run_gets_exactly_one_postmortem(tmp_home, repo):
     script = Script(Implement=failing_impl)
     async with Engine(tmp_home, script, config=ON) as e:
         rid = await e.start(repo=str(repo))
-        assert (await e.wait(rid))["status"] == "failed"
+        assert (await e.confirm_failure(rid))["status"] == "failed"
         await e.sweep()
         await e.sweep()
         rows = e.c.storage.postmortems.list(rid)
@@ -60,7 +60,7 @@ async def test_failed_run_gets_exactly_one_postmortem(tmp_home, repo):
 
         # A crash between recording the decision and enqueueing the workflow: the next sweep enqueues it once.
         rid2 = await e.start(repo=str(repo))
-        assert (await e.wait(rid2))["status"] == "failed"
+        assert (await e.confirm_failure(rid2))["status"] == "failed"
         due = await asyncio.to_thread(pm.find_due)
         assert [d["run_id"] for d in due] == [rid2]
         await e.sweep()
