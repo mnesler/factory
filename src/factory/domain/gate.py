@@ -98,6 +98,19 @@ def parse_junit(xml_text: str) -> dict[str, str]:
     return results
 
 
+def parse_junit_skips(xml_text: str) -> dict[str, str]:
+    """Map canonical test ID -> why it was skipped, for skipped tests. Raises ValueError if unparseable."""
+    reasons: dict[str, str] = {}
+    for case in ET.fromstring(xml_text).iter("testcase"):
+        skipped = next((ch for ch in case if ch.tag.lower() == "skipped"), None)
+        if skipped is None:
+            continue
+        name, classname = case.get("name", ""), case.get("classname", "")
+        tid = canonical_test_id(f"{classname}::{name}" if classname else name)
+        reasons[tid] = (skipped.get("message") or skipped.text or "").strip()[:500]
+    return reasons
+
+
 @dataclass
 class CommandResult:
     name: str
@@ -105,14 +118,15 @@ class CommandResult:
     exit_code: int
     output: str = ""
     report: dict[str, str] | None = None  # None: no parseable report
+    skips: dict[str, str] | None = None  # skipped test ID -> reason, from the same report
 
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind, "exit_code": self.exit_code,
-                "output": self.output, "report": self.report}
+                "output": self.output, "report": self.report, "skips": self.skips}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> CommandResult:
-        return cls(d["name"], d["kind"], d["exit_code"], d.get("output", ""), d.get("report"))
+        return cls(d["name"], d["kind"], d["exit_code"], d.get("output", ""), d.get("report"), d.get("skips"))
 
 
 def collect_tests(results: Iterable[CommandResult]) -> dict[str, str]:
@@ -306,6 +320,10 @@ class VerifyResult:
         return len(self.failing_ids)
 
 
+SKIP_NOTE = ("a skipped acceptance test counts as failing: it has to run and pass. Make its skip condition false; "
+             "if the environment cannot provide what it needs, report FAIL and say what is missing.")
+
+
 def evaluate_verify(
     results: Iterable[CommandResult],
     mapping: Mapping[str, list[str]],
@@ -323,10 +341,16 @@ def evaluate_verify(
     tests = collect_tests(results)
     outputs = {r.name: r.output for r in results if r.kind == "test"}
     test_output = "\n".join(outputs.values())
+    skips = {t: why for r in results if r.skips for t, why in r.skips.items()}
     for tid in acceptance_ids(mapping):
         status = report_status(tests, tid) or "missing"
         if status != "pass":
-            failures.append({"kind": "acceptance", "id": tid, "status": status})
+            failure: dict[str, Any] = {"kind": "acceptance", "id": tid, "status": status}
+            if status == "skip":
+                failure["reason"] = skips.get(tid) or next(
+                    (why for t, why in skips.items() if t.startswith(tid + "[")), "")
+                failure["note"] = SKIP_NOTE
+            failures.append(failure)
             failing.add(tid)
     for tid, base_status in baseline.tests.items():
         status = tests.get(tid, "fail")

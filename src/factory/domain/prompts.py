@@ -73,6 +73,8 @@ The acceptance tests and test configuration are locked. Edits to locked files ar
 verification, so change the implementation, never the tests. You may add your own extra tests.
 If you were sent back by a failed verification, review, CI run or merge, fix exactly what it reports.
 Run the verify commands from `.factory/verify.toml` yourself before finishing.
+A skipped acceptance test counts as failing, so a run with skips is not green. If a locked test skips because the
+environment lacks something (a service, a tool, a variable) that you cannot provide, report FAIL and say what.
 """
 
 REVIEW_PROMPT = """\
