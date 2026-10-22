@@ -85,6 +85,7 @@ Check that:
 - dependency changes are justified.
 
 Return `approve`, or `request_changes` with at least one blocking finding. Nits never block.
+State each finding once, in a sentence or two, pointing at the path and line; do not quote the diff back.
 """
 
 TIER1_PROMPT = """\

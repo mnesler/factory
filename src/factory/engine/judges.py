@@ -10,6 +10,7 @@ from dbos import DBOS
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.durable_exec.dbos import DBOSDurability
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from factory.domain.calibration import LabelledVerdict, auto_allowed, thresholds_from_config
 from factory.domain.outcome import Outcome
@@ -17,7 +18,7 @@ from factory.domain.prompts import TIER1_PROMPT, TIER2_PROMPT
 from factory.domain.watchdog import HUMAN_ONLY
 from factory.engine import memory as mem
 from factory.engine.runtime import blocking, c
-from factory.engine.steps import jsonable, step_key
+from factory.engine.steps import jsonable, record_event, step_key
 
 
 class Verdict(BaseModel):
@@ -304,13 +305,29 @@ async def record_review(run_id: str, sha: str, verdict: dict[str, Any], model_us
     }, step_key())
 
 
+REVIEW_REMINDER = (
+    "Keep the verdict short: your last answer ran past the output limit. Give at most ten findings, each in one or "
+    "two sentences, and do not repeat the diff or the logs.")
+
+
 @DBOS.workflow()
 async def review_workflow(run_id: str, node_id: str, visit: int, review_input: dict[str, Any]) -> dict[str, Any]:
-    """Fresh context every round: no earlier reviews and no implementer history (Section 9.8)."""
+    """Fresh context every round: no earlier reviews and no implementer history (Section 9.8).
+
+    A reviewer that misbehaves (in tsp-demo-mixed 4+1, every response ran to the output limit) is asked once more
+    to keep it short; if it misbehaves again the result says so and the router asks a human, instead of failing a
+    run whose gate already passed."""
     from factory.engine.codergen import _overrides
 
     _overrides.set(review_input.get("model_overrides") or {})
-    result = await REVIEW_AGENT.run(review_input["prompt"])
+    try:
+        result = await REVIEW_AGENT.run(review_input["prompt"])
+    except UnexpectedModelBehavior as exc:
+        await record_event(run_id, node_id, "model_output_retry", {"error": str(exc)[:2000]})
+        try:
+            result = await REVIEW_AGENT.run(f"{review_input['prompt']}\n\n{REVIEW_REMINDER}")
+        except UnexpectedModelBehavior as again:
+            return {"misbehaved": str(again), "sha": review_input["sha"], "prompt": review_input["prompt"]}
     verdict = result.output.model_dump()
     unmapped = review_input.get("unmapped_criteria") or []
     if unmapped:
