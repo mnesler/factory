@@ -9,7 +9,7 @@ import pytest
 from factory.engine import reconciler, service
 from factory.engine.forge_service import run_id_for
 from tests.engine.forge_harness import ISSUE_BODY, REPO, forge_engine
-from tests.engine.scripts import IMPLEMENTATION, Script, call, calls, finish, outcome, user_text
+from tests.engine.scripts import IMPLEMENTATION, Script, all_text, call, calls, finish, outcome, user_text
 
 pytestmark = pytest.mark.asyncio
 
@@ -155,6 +155,39 @@ async def test_review_has_fresh_context_and_repeated_findings_trip(tmp_home):
         assert e.node_sequence(rid).count("Implement") == 2  # request_changes with a passing Verify -> Implement
         await service.stop(rid)
         await e.wait(rid)
+
+
+async def test_implement_sent_back_by_review_sees_the_findings(tmp_home):
+    """With a plan the size of a real one, the findings used to be trimmed out of Implement's context."""
+    seen = []
+
+    def review(m, i):
+        if not seen:
+            return finish(i, decision="request_changes", rationale="no", findings=[
+                {"severity": "blocking", "message": "FINDING-ONE: add lacks a docstring", "path": "calc.py",
+                 "line": 1}])
+        return finish(i, decision="approve", findings=[], rationale="ok")
+
+    def impl(step, m, i, script):
+        if step == 0 and script.visit("Implement") == 2:
+            seen.append(all_text(m) + (i.instructions or ""))
+            return call("write_file", path="calc.py", content=f'"""Adds."""\n{IMPLEMENTATION}')
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    big_plan = lambda st, m, i: finish(i, tasks=[f"Task {n}: implement add, then run the checks" * 4
+                                                 for n in range(20)],
+                                       build="Run the checks from the root. " * 300,
+                                       criteria=[{"id": "AC1", "text": "add returns the sum of two integers",
+                                                  "source": "human"}])
+    script = forge_script(Plan=big_plan, Implement=impl)
+    script.review = review
+    async with forge_engine(tmp_home, script) as e:
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        assert (await e.wait(rid, timeout=120))["status"] == "succeeded", e.describe(rid)
+        assert "FINDING-ONE: add lacks a docstring" in seen[0] and "calc.py" in seen[0]
 
 
 async def test_review_cut_off_at_the_output_limit_is_retried_then_pauses(tmp_home):
