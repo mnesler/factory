@@ -1,4 +1,4 @@
-from factory.domain.fidelity import History, render, resolve_fidelity
+from factory.domain.fidelity import History, render, resolve_fidelity, what_to_fix
 from factory.domain.issue import Criterion, PlanOutput, criteria_differences, parse_issue
 
 BODY = """## Goal
@@ -54,3 +54,30 @@ def test_ci_failure_logs_keep_their_tail():
                  {"ci.failures": [{"step": "sonar-scan", "log": log}]})
     assert "[sonar-scan]" in out and "Dockerfile:12 [S7031]" in out
     assert len(out) <= 1_500 * 4
+
+
+def test_what_to_fix_lists_every_open_problem_in_full():
+    ctx = {
+        "verify.failing_ids": ["command:lint", "t::a", "t::b", "r::old"],
+        "verify.failures": [
+            {"kind": "lint", "id": "command:lint", "output": "x" * 5_000 + "E501 line too long"},
+            {"kind": "acceptance", "id": "t::a", "status": "fail"},
+            {"kind": "acceptance", "id": "t::b", "status": "skip", "reason": "DATABASE_URL is not set",
+             "note": "a skipped acceptance test counts as failing"},
+            {"kind": "regression", "id": "r::old", "status": "fail", "baseline": "pass"},
+            {"kind": "output", "id": "test-output", "output": "noise " * 2_000 + "FAILED t::a - assert 1 == 2"},
+        ],
+        "review.decision": "request_changes",
+        "review.findings": [{"severity": "blocking", "path": "calc.py", "line": 3, "message": "no docstring"},
+                            {"severity": "nit", "message": "naming"}],
+        "ci.result": "failure", "ci.failures": [{"step": "test", "log": "setup\nboom: missing module"}],
+        "merge.conflicts": ["calc.py"],
+    }
+    text = what_to_fix(ctx)
+    assert "E501 line too long" in text and "x" * 1_600 not in text  # the end of the command's output
+    assert "- t::a: fail" in text and "DATABASE_URL is not set" in text and "counts as failing" in text
+    assert "r::old: fail, but pass before this change" in text
+    assert "FAILED t::a - assert 1 == 2" in text
+    assert "- calc.py:3: no docstring" in text and "naming" not in text
+    assert "boom: missing module" in text and "- calc.py" in text
+    assert what_to_fix({"verify.failing_ids": [], "review.decision": "approve", "ci.result": "success"}) == ""
