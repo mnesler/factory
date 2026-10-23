@@ -165,3 +165,17 @@ def test_a_response_at_the_cap_is_cut_off_whatever_the_host_says():
     assert is_cut_off(resp("tool_call", 131072), 131072)  # Wafer
     assert not is_cut_off(resp("tool_call", 19692), 32768)
     assert not is_cut_off(resp("tool_call", 131072), None)
+
+
+def test_retry_after_is_read_from_the_error_body():
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    from factory.engine.codergen import retry_after
+
+    def err(body):
+        return ModelHTTPError(status_code=429, model_name="m", body=body)
+
+    assert retry_after(err({"metadata": {"headers": {"Retry-After": "10"}}})) == 10.0
+    assert retry_after(err({"metadata": {"headers": {"retry-after": "2.5"}}})) == 2.5
+    assert retry_after(err({"metadata": {"headers": {"Retry-After": "soon"}}})) is None
+    assert retry_after(err("slow down")) is None

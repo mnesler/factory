@@ -6,6 +6,7 @@ Model requests are DBOS steps (DBOSDurability); every tool call is an explicit D
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import logging
 import platform
@@ -27,6 +28,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import merge_model_settings
 from pydantic_ai.usage import UsageLimits
 
+from factory.config import parse_duration
 from factory.domain.issue import PlanOutput
 from factory.domain.outcome import Outcome, StageStatus
 from factory.domain.postmortem import NOTES_FILE, apply_overlays
@@ -97,7 +99,7 @@ class RoleModel(WrapperModel):
         for limit in (cap, cap, None):
             settings = merge_model_settings(model_settings, {"max_tokens": limit} if limit else None)
             started = time.monotonic()
-            response = await super().request(messages, settings, model_request_parameters)
+            response = await self._send(messages, settings, model_request_parameters)
             applied = limit or await _host_cap(slug, response)
             await record_model_request(self.role, response, int((time.monotonic() - started) * 1000), applied)
             sent.append(applied)
@@ -108,6 +110,23 @@ class RoleModel(WrapperModel):
         raise UnexpectedModelBehavior(f"every response was cut off at the output limit ({caps} tokens); the model "
                                       "kept writing without finishing, usually from repeating itself")
 
+    async def _send(self, messages: Any, settings: Any, model_request_parameters: Any) -> ModelResponse:
+        """The request, with rate-limited and overloaded replies waited out (see `[models] rate_limit_wait`)."""
+        cfg = c().config.models
+        budget, delay, waited = parse_duration(cfg.rate_limit_wait), cfg.retry_interval_seconds, 0.0
+        while True:
+            try:
+                return await super().request(messages, settings, model_request_parameters)
+            except ModelHTTPError as exc:
+                if exc.status_code not in RATE_LIMITED or waited >= budget:
+                    raise
+                asked = retry_after(exc)
+                pause = min(delay if asked is None else asked, budget - waited)
+                log.warning("%s answered %s; retrying in %.0fs", self.wrapped.model_name, exc.status_code, pause)
+                await asyncio.sleep(pause)
+                waited += pause
+                delay = min(delay * 2, 60.0)
+
     @property
     def model_name(self) -> str:
         return f"role:{self.role}"
@@ -115,6 +134,20 @@ class RoleModel(WrapperModel):
     @property
     def system(self) -> str:
         return "factory"
+
+
+RATE_LIMITED = (429, 502, 503, 529)
+
+
+def retry_after(exc: ModelHTTPError) -> float | None:
+    """Seconds from a Retry-After that OpenRouter passes on in the error body (`metadata.headers`), if any."""
+    body = exc.body if isinstance(exc.body, dict) else {}
+    headers = (body.get("metadata") or {}).get("headers") or {}
+    value = next((v for k, v in headers.items() if k.lower() == "retry-after"), None)
+    try:
+        return max(float(value), 0.0) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def is_cut_off(response: ModelResponse, cap: int | None) -> bool:

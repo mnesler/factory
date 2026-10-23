@@ -317,6 +317,26 @@ async def test_provider_429_is_retried_and_402_pauses(tmp_home, repo):
         assert steps.count("codergen__model.request") == 3
 
 
+async def test_a_rate_limit_longer_than_the_step_retries_is_waited_out(tmp_home, repo):
+    # OpenRouter's admission control refused every request for minutes (18+3): more 429s than the step's 5 attempts.
+    state = {"n": 0}
+    busy = {"message": "could not verify available credits in time", "metadata": {"headers": {"Retry-After": "0"}}}
+
+    def impl(step, m, i):
+        state["n"] += 1
+        if state["n"] <= 7:
+            raise ModelHTTPError(status_code=429, model_name="m", body=busy)
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        steps = await e.steps(f"{rid}/Implement/1")
+        assert steps.count("codergen__model.request") == 2
+
+
 async def test_plain_text_instead_of_an_outcome_reminds_then_pauses_and_keeps_the_work(tmp_home, repo):
     def impl(step, m, i):
         if step == 0:
