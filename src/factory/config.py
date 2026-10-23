@@ -105,7 +105,11 @@ class ModelsCfg(BaseModel):
     review: str = "anthropic/claude-sonnet-5.5"
     triage: str = "anthropic/claude-sonnet-5.5"
     postmortem: str = "anthropic/claude-sonnet-5.5"
+    # A rate-limited or overloaded reply (429, 502, 503, 529) is waited out inside the request, honouring Retry-After,
+    # starting at `retry_interval_seconds` and doubling to a minute, for up to `rate_limit_wait` before the step's own
+    # retries see it. OpenRouter's admission control can refuse requests for minutes at a time.
     retry_interval_seconds: float = 2.0
+    rate_limit_wait: str = "3m"
     # OpenRouter host routing per model, keyed by slug without its date pin: OpenRouter's `provider` object (order,
     # only, allow_fallbacks, ...: https://openrouter.ai/docs/features/provider-routing).
     routing: dict[str, dict[str, Any]] = Field(default_factory=dict)
