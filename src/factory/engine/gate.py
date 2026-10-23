@@ -117,7 +117,7 @@ async def check_red(run_id: str, base_sha: str, lock_d: dict[str, Any], criteria
     (work / ".factory").mkdir(exist_ok=True)
     (work / VERIFY_TOML).write_text(verify_text or "")
     base_results = await run_commands(run, cfg, "baseline")
-    baseline = make_baseline(base_results, acc_ids)
+    baseline = make_baseline(base_results, acc_ids, lock.acceptance)
 
     # 3. The acceptance tests at lock_sha, which has no implementation.
     await blocking(ws.restore, run_id, lock.lock_sha, excl)
@@ -224,4 +224,4 @@ async def rebaseline(run_id: str, base_sha: str, lock_d: dict[str, Any]) -> dict
     (work / VERIFY_TOML).write_text(verify_text or "")
     results = await run_commands(run, cfg, "baseline")
     await blocking(ws.restore, run_id, lock.lock_sha, excl)
-    return make_baseline(results, acc_ids).model_dump()
+    return make_baseline(results, acc_ids, lock.acceptance).model_dump()
