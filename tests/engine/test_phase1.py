@@ -529,6 +529,40 @@ async def test_a_test_that_skips_at_checkred_goes_back_then_to_a_human(tmp_home,
         await e.wait(rid)
 
 
+OUT_OF_SCOPE_TEST = """from pathlib import Path
+
+
+def test_calc_is_out_of_scope_for_now():
+    assert not Path("calc.py").exists()
+"""
+
+
+async def test_author_acceptance_updates_an_existing_test_that_contradicts_the_goal(tmp_home, tmp_path):
+    """tsp-demo-mixed 22+1: an M0 test forbade the kepler.gl dependency M1-6 requires. Implement cannot change an
+    existing test, so AuthorAcceptance is told to, and an updated old test it leaves unmapped is not vacuous."""
+    repo = make_python_repo(tmp_path / "repo", {"README.md": "# demo\n", ".gitignore": "build/\n__pycache__/\n",
+                                                "tests/test_scope.py": OUT_OF_SCOPE_TEST})
+    authored = []
+
+    def aa(step, m, i):
+        if step == 0:
+            authored.append(all_text(m))
+            res = author(i, m, step)
+            res.parts.append(call("write_file", path="tests/test_scope.py",
+                                  content="def test_scope_is_settled():\n    assert True\n").parts[0])
+            return res
+        return author(i, m, step)
+
+    async with Engine(tmp_home, Script(AuthorAcceptance=aa)) as e:
+        rid = await e.start(repo=str(repo))
+        assert (await e.wait(rid))["status"] == "succeeded"
+        prompt = " ".join(authored[0].split())
+        assert "contradict this goal" in prompt and "Implement cannot change any existing test" in prompt
+        assert [ev["payload"]["result"] for ev in e.events(rid, "check_red")] == ["red"]
+        [lock] = e.events(rid, "lock")
+        assert "tests/test_scope.py" in lock["payload"]["acceptance"]
+
+
 def big_plan(step, messages, info):
     """A plan the size of a real one: tsp-demo's tasks and build notes ran to several KB each."""
     return finish(info, tasks=[f"Task {n}: write calc.add, then run every check from the repository root" * 4

@@ -167,6 +167,13 @@ def test_report_less_test_command_is_one_test():
     assert v.failing_ids == ["smoke"]
 
 
+def test_tests_in_a_file_author_acceptance_rewrote_are_not_regressions():
+    """tsp-demo-mixed 22+1: an earlier test that contradicted the goal is changed at the lock, not regressed."""
+    run = CommandResult("u", "test", 0, "", {"tests.test_scope::test_old": "pass", "tests.test_api::test_x": "pass"})
+    b = make_baseline([run], [], ["tests/test_scope.py", ".factory/acceptance/22.toml"])
+    assert b.tests == {"tests.test_api::test_x": "pass"}
+
+
 def test_a_bare_acceptance_id_covers_its_parametrized_cases():
     # pytest reports `t::a[x]`, `t::a[y]`; the acceptance map names `t::a`.
     report = {"t::a[x]": "pass", "t::a[y]": "fail", "t::ab": "pass", "t::b[1]": "pass", "t::c": "skip"}

@@ -241,12 +241,17 @@ class Baseline(BaseModel):
         return sorted(n for n, code in self.commands.items() if code != 0)
 
 
-def make_baseline(results: Iterable[CommandResult], acceptance: Iterable[str]) -> Baseline:
+def make_baseline(results: Iterable[CommandResult], acceptance: Iterable[str],
+                  acceptance_paths: Iterable[str] = ()) -> Baseline:
+    """Build/lint exit codes and regression test statuses before the change. Tests in files AuthorAcceptance wrote or
+    rewrote are left out: an earlier test it changed because it contradicted the goal (tsp-demo-mixed 22+1, an M0
+    test forbidding kepler.gl) would otherwise count as a regression once its old version is gone."""
     results = list(results)
     acc = set(acceptance)
+    rewritten = {_module_of(canonical_test_id(p + "::x")) for p in acceptance_paths if not p.startswith(".factory/")}
     return Baseline(
         commands={r.name: r.exit_code for r in results if r.kind in ("build", "lint")},
-        tests={t: s for t, s in collect_tests(results).items() if t not in acc},
+        tests={t: s for t, s in collect_tests(results).items() if t not in acc and _module_of(t) not in rewritten},
     )
 
 

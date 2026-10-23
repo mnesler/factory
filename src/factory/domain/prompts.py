@@ -65,6 +65,11 @@ Write:
        run = "pytest --junitxml=build/junit.xml"
        report = "build/junit.xml"           # JUnit XML report the command writes
 
+4. Changes to existing tests that contradict this goal. Read the tests already in the repository: a test from an
+   earlier change can forbid what this goal requires (a dependency, a URL, a file). Implement cannot change any
+   existing test, so update each such test now, as little as the goal needs, and say in your notes which tests you
+   changed and why. Do not map a changed existing test to a criterion in `{acceptance_file}`; it may already pass.
+
 Once this stage ends, everything you wrote is locked: later stages cannot change it.
 """
 
