@@ -29,6 +29,9 @@ class Outcome(BaseModel):
     context_updates: dict[str, Any] = Field(default_factory=dict)
     notes: str = ""
     failure_reason: str | None = None
+    # Implement only: locked tests that cannot pass because the test itself is wrong, test ID -> why. Factory checks
+    # that each really fails, has it repaired, and keeps the implementation.
+    defective_tests: dict[str, str] = Field(default_factory=dict)
 
     @classmethod
     def success(cls, notes: str = "", **updates: Any) -> Outcome:

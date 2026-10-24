@@ -13,7 +13,6 @@ from tests.engine.scripts import Script
 pytestmark = pytest.mark.asyncio
 
 OPENCODE = {"coder": {"engine": "opencode"}}
-DEFECT_KEY = "agent.Implement.defective_tests"
 
 # test_bad passes `a` twice: it raises TypeError whatever add() does, so no implementation can satisfy it.
 BROKEN = '''from calc import add
@@ -49,8 +48,8 @@ class Defective(FakeCoder):
         if req.node_id == "Implement":
             result = await super().run(req, on_tool)
             if self.report:
-                result.output = {**OK, "status": "PARTIAL_SUCCESS", "context_updates": {
-                    DEFECT_KEY: {"tests/test_calc.py::test_bad": "add() gets `a` twice, so it raises TypeError"}}}
+                result.output = {**OK, "status": "PARTIAL_SUCCESS", "defective_tests": {
+                    "tests/test_calc.py::test_bad": "add() gets `a` twice, so it raises TypeError"}}
             return result
         if req.node_id == "RepairTests":
             self.requests.append(req)
@@ -125,8 +124,8 @@ async def test_implement_may_leave_the_code_alone_when_it_reports_a_defective_te
                     return CoderResult(output=OK, tokens={"input": 1, "output": 1, "requests": 1})
                 if calls["n"] == 2:  # reports the test again and touches no file
                     self.requests.append(req)
-                    return CoderResult(output={**OK, "status": "PARTIAL_SUCCESS", "context_updates": {
-                        DEFECT_KEY: {"tests/test_calc.py::test_bad": "add() gets `a` twice"}}},
+                    return CoderResult(output={**OK, "status": "PARTIAL_SUCCESS", "defective_tests": {
+                        "tests/test_calc.py::test_bad": "add() gets `a` twice"}},
                         tokens={"input": 1, "output": 1, "requests": 1})
             return await super().run(req, on_tool)
 

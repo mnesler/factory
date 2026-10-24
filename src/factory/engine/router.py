@@ -390,6 +390,8 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
         outcome = outcome_from(res)
     if node.role == "author_acceptance" and outcome.status.succeeded:
         state["lock"] = await gate_steps.record_lock(run_id, state["base_sha"], state["sha"], state["acceptance_key"])
+    if node.role == "implement" and outcome.defective_tests:
+        state["ctx"][DEFECTIVE_KEY] = dict(outcome.defective_tests)
     return outcome
 
 
@@ -560,8 +562,7 @@ def repair_targets(state: dict[str, Any], failing_ids: list[str]) -> dict[str, s
 
 def reports_defective_test(state: dict[str, Any], res: dict[str, Any]) -> bool:
     """Implement left the code alone because a failing locked test is wrong, and said which: that is an answer."""
-    updates = (res.get("output") or {}).get("context_updates") or {}
-    reported = updates.get(DEFECTIVE_KEY)
+    reported = (res.get("output") or {}).get("defective_tests")
     if not isinstance(reported, dict) or not state.get("lock") or c().config.gate.test_repair != "auto":
         return False
     claimed = [canonical_test_id(k) for k in reported]
