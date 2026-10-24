@@ -52,6 +52,19 @@ def test_restore_fast_path_and_clean_exclude(ws):
     assert (work / "c.txt").exists()
 
 
+def test_saved_tool_output_is_not_snapshotted_and_survives_restore(ws):
+    w, base, _ = ws
+    work = w.paths("r").work
+    (work / ".factory-out").mkdir()
+    (work / ".factory-out" / "Implement-3.txt").write_text("long output")
+    (work / "d.txt").write_text("d")
+    s1 = w.snapshot("r", base, "n:1")
+    assert w.changed_paths("r", base, s1) == ["d.txt"]
+    (work / "junk.txt").write_text("junk")
+    w.restore("r", base, [])
+    assert (work / ".factory-out" / "Implement-3.txt").exists() and not (work / "junk.txt").exists()
+
+
 def test_agent_git_cannot_move_snapshot_refs(ws):
     w, base, _ = ws
     p = w.paths("r")

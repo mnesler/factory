@@ -19,7 +19,17 @@ LINE_LIMITS: dict[str, int] = {
 }
 
 
-def truncate_chars(text: str, limit: int, mode: str) -> str:
+# Where a tool's full output goes when it is cut, relative to the work tree. The snapshot repo ignores it.
+OUTPUT_DIR = ".factory-out"
+
+
+def _where(saved_as: str | None) -> str:
+    if saved_as:
+        return f"The full output is saved at {saved_as}; read the part you need with `sed -n` or `grep`."
+    return "The full output is available in the event log."
+
+
+def truncate_chars(text: str, limit: int, mode: str, saved_as: str | None = None) -> str:
     if len(text) <= limit:
         return text
     removed = len(text) - limit
@@ -28,30 +38,35 @@ def truncate_chars(text: str, limit: int, mode: str) -> str:
         return (
             text[:half]
             + f"\n\n[WARNING: Tool output was truncated. {removed} characters were removed from the middle. "
-            "The full output is available in the event log. If you need to see specific parts, "
+            f"{_where(saved_as)} If you need to see specific parts, "
             "re-run the tool with more targeted parameters.]\n\n"
             + text[len(text) - (limit - half):]
         )
     return (
         f"[WARNING: Tool output was truncated. First {removed} characters were removed. "
-        "The full output is available in the event log.]\n\n"
+        f"{_where(saved_as)}]\n\n"
         + text[len(text) - limit:]
     )
 
 
-def truncate_lines(text: str, limit: int) -> str:
+def truncate_lines(text: str, limit: int, saved_as: str | None = None) -> str:
     lines = text.split("\n")
     if len(lines) <= limit:
         return text
     head = limit // 2
     tail = limit - head
     omitted = len(lines) - limit
-    return "\n".join([*lines[:head], f"[... {omitted} lines omitted ...]", *lines[len(lines) - tail:]])
+    note = f"[... {omitted} lines omitted" + (f"; full output at {saved_as}" if saved_as else "") + " ...]"
+    return "\n".join([*lines[:head], note, *lines[len(lines) - tail:]])
 
 
-def truncate_output(tool: str, text: str) -> str:
+def is_truncated(tool: str, text: str) -> bool:
+    return truncate_output(tool, text) != text
+
+
+def truncate_output(tool: str, text: str, saved_as: str | None = None) -> str:
     limit, mode = CHAR_LIMITS.get(tool, (30_000, "head_tail"))
-    out = truncate_chars(text, limit, mode)
+    out = truncate_chars(text, limit, mode, saved_as)
     if tool in LINE_LIMITS:
-        out = truncate_lines(out, LINE_LIMITS[tool])
+        out = truncate_lines(out, LINE_LIMITS[tool], saved_as)
     return out
