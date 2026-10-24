@@ -79,9 +79,30 @@ Implement the goal so that the locked acceptance tests pass and no existing test
 The acceptance tests and test configuration are locked. Edits to locked files are discarded before
 verification, so change the implementation, never the tests. You may add your own extra tests.
 If you were sent back by a failed verification, review, CI run or merge, fix exactly what it reports.
+If a locked test cannot pass because the test itself is wrong (it raises an error of its own before it reaches your
+code, contradicts the goal, or checks something no implementation could satisfy), do not work around it. Report it in
+your context updates as `agent.Implement.defective_tests`: an object mapping each test ID to why it is wrong. Factory
+then has the tests repaired and keeps your work. Use this only for a real defect in the test, never for a test you
+have not made pass yet.
 Run the verify commands from `.factory/verify.toml` yourself before finishing.
 A skipped acceptance test counts as failing, so a run with skips is not green. If a locked test skips because the
 environment lacks something (a service, a tool, a variable) that you cannot provide, report FAIL and say what.
+"""
+
+REPAIR_TESTS_PROMPT = """\
+Repair locked acceptance tests that cannot pass because they are wrong. You see the repository as it was when the tests
+were locked, with no implementation.
+
+The tests below were reported defective by the engineer implementing the feature. Check each one. If it is really
+defective, fix it with the smallest change that keeps what it is meant to check:
+- Keep every assertion's intent; do not delete or weaken an assertion, and do not turn a test into one that passes
+  without the feature. The repaired test must still fail until the feature exists, for the right reason.
+- Change only these tests and any helper in the same locked files they depend on. Do not touch other tests,
+  `{acceptance_file}`, or any implementation.
+- If a reported test is not defective (the implementation is at fault), leave it alone and say so in your notes.
+
+Run the repaired tests and confirm they now fail on an assertion about missing behavior, not on an error in the test
+itself. Say in your notes what was wrong and what you changed.
 """
 
 REVIEW_PROMPT = """\

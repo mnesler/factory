@@ -217,6 +217,13 @@ class RoundsCfg(BaseModel):
     complex: int = 8
 
 
+class GateCfg(BaseModel):
+    # What happens when Implement reports a locked test as defective and Verify confirms it fails: "auto" has the
+    # test repaired by a short session on just that test, keeps the implementation, and tells you; "off" leaves the
+    # test locked, as before.
+    test_repair: Literal["auto", "off"] = "auto"
+
+
 class NotifyCfg(BaseModel):
     backend: str = ""  # "recording" for tests; otherwise composite of the flags below
     desktop: bool = True
@@ -318,6 +325,7 @@ class Config(BaseModel):
     watchdog: WatchdogCfg = Field(default_factory=WatchdogCfg)
     calibration: CalibrationCfg = Field(default_factory=CalibrationCfg)
     rounds: RoundsCfg = Field(default_factory=RoundsCfg)
+    gate: GateCfg = Field(default_factory=GateCfg)
     notify: NotifyCfg = Field(default_factory=NotifyCfg)
     repos: ReposCfg = Field(default_factory=ReposCfg)
     forge: ForgeCfg = Field(default_factory=ForgeCfg)
