@@ -41,6 +41,14 @@ class CoderTool:
 
 
 @dataclass
+class CoderAttempt:
+    """One final reply the agent gave and what was wrong with it (None if it was accepted)."""
+
+    reply: str
+    problem: str | None = None
+
+
+@dataclass
 class CoderResult:
     output: dict[str, Any] | None = None  # the structured result, None when the agent never returned one
     error: str | None = None  # why there is no output, or what ended the session
@@ -48,6 +56,7 @@ class CoderResult:
     tokens: dict[str, int] = field(default_factory=lambda: {"input": 0, "output": 0, "requests": 0})
     cost: float = 0.0
     tools: list[CoderTool] = field(default_factory=list)
+    attempts: list[CoderAttempt] = field(default_factory=list)
 
 
 OnTool = Callable[[CoderTool], Awaitable[None]]

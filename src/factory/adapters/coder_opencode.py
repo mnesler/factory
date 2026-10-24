@@ -22,7 +22,7 @@ from typing import Any
 import httpx
 
 from factory.adapters.sandbox_container import ContainerSandbox, SandboxUnavailable
-from factory.ports.coder import AGENT_PORT, CoderRequest, CoderResult, CoderTool, OnTool
+from factory.ports.coder import AGENT_PORT, CoderAttempt, CoderRequest, CoderResult, CoderTool, OnTool
 
 log = logging.getLogger("factory.coder.opencode")
 
@@ -36,6 +36,7 @@ GIT_HISTORY = ("commit", "push", "pull", "rebase", "reset", "merge", "cherry-pic
                "switch")
 # How many times the agent is asked for its reply: the first time, then once for each thing wrong with it.
 ATTEMPTS = 3
+ATTEMPT_CHARS = 2000  # of each final reply kept for the run record
 # OpenCode's own structured output forces a tool call, which Anthropic refuses for models with mandatory reasoning
 # (Sonnet 5.5), so the agent ends with a JSON reply that is checked here.
 FINAL_REPLY = (
@@ -272,9 +273,11 @@ class OpenCodeCoder:
                     break
                 if stuck:
                     break
-                obj, problem = extract_json(reply_text(reply))
+                text = reply_text(reply)
+                obj, problem = extract_json(text)
                 if obj is not None and req.check is not None:
                     problem = req.check(obj)
+                result.attempts.append(CoderAttempt(text[:ATTEMPT_CHARS], problem))
                 if problem is None:
                     result.output = obj
                     break

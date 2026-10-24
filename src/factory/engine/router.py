@@ -85,7 +85,7 @@ def initial_state(run: dict[str, Any], base_sha: str) -> dict[str, Any]:
         "acceptance_key": opts.get("acceptance_key") or run["id"], "issue": opts.get("issue"),
         "model_overrides": run.get("models") or {}, "incoming_fidelity": None,
         "tokens": {"input": 0, "output": 0, "requests": 0}, "ci": {}, "delivery": {},
-        "overlays": opts.get("overlays") or [],
+        "overlays": opts.get("overlays") or [], "coder": opts.get("coder"),
     }
 
 
@@ -182,7 +182,7 @@ async def run_codergen(run_id: str, node: Node, state: dict[str, Any], graph: Gr
     }
     work = await queue("work")
     with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
-        engine = coder_workflow if c().config.coder.engine != "factory" else codergen_workflow
+        engine = coder_workflow if (state.get("coder") or c().config.coder.engine) != "factory" else codergen_workflow
         handle = await work.enqueue_async(engine, run_id, node.id, n, params)
     res = await handle.get_result()
     state["sha"] = res["sha"]

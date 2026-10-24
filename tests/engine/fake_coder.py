@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from factory.ports.coder import CoderRequest, CoderResult, CoderTool, OnTool
+from factory.ports.coder import CoderAttempt, CoderRequest, CoderResult, CoderTool, OnTool
 from factory.testing import ACCEPTANCE_TEST, IMPLEMENTATION, verify_toml
 
 PLAN = {"tasks": ["write calc.add", "test it"], "build": "pytest with --junitxml",
@@ -26,7 +26,8 @@ class FakeCoder:
         work = req.sandbox.work_dir
         tokens = {"input": 100, "output": 10, "requests": 2}
         if "tasks" in req.schema["properties"]:
-            return CoderResult(output=PLAN, tokens=tokens)
+            return CoderResult(output=PLAN, tokens=tokens, attempts=[
+                CoderAttempt("I will keep going", "the reply holds no JSON object"), CoderAttempt("{}", None)])
         if req.node_id == "AuthorAcceptance":
             key = re.search(r"\.factory/acceptance/(\S+?)\.toml", req.prompt).group(1)
             files = {"tests/test_calc.py": ACCEPTANCE_TEST,

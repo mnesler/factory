@@ -59,7 +59,7 @@ def sandbox_spec(run: dict[str, Any]) -> SandboxSpec:
     return SandboxSpec(run_id=run["id"], work_dir=paths.work,
                        image=opts.get("image") or cont.config.sandbox.image,
                        network=opts.get("network") or cont.config.sandbox.network,
-                       publish=(AGENT_PORT,) if cont.config.coder.engine != "factory" else ())
+                       publish=(AGENT_PORT,) if (opts.get("coder") or cont.config.coder.engine) != "factory" else ())
 
 
 def sandbox_for(run: dict[str, Any]):

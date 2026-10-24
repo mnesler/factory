@@ -72,3 +72,30 @@ async def test_an_agent_that_needs_the_container_refuses_the_host_sandbox(tmp_ho
         assert res["status"] == "failed"
         assert coder.requests == [] or coder.requests[0].node_id != "Plan"
         assert "needs the container sandbox" in e.describe(rid)
+
+
+async def test_a_run_picks_its_own_engine_and_the_attempts_are_recorded(tmp_home, repo):
+    coder, script = FakeCoder(), Script()
+    async with Engine(tmp_home, script, {}, coders={"opencode": coder}) as e:  # [coder] engine stays "factory"
+        rid = await e.start(repo=str(repo), run_id="own", coder="opencode")
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert e.run(rid)["options"]["coder"] == "opencode"
+        assert [r.node_id for r in coder.requests] == ["Plan", "AuthorAcceptance", "Implement"]
+        assert not [c for c in script.calls if c[0] == "codergen"]
+        plan = e.events(rid, "coder_usage")[0]["payload"]
+        assert plan["attempts"] == [{"reply": "I will keep going", "problem": "the reply holds no JSON object"},
+                                    {"reply": "{}", "problem": None}]
+
+
+async def test_a_run_with_the_default_engine_does_not_touch_the_coder(tmp_home, repo):
+    coder = FakeCoder()
+    async with Engine(tmp_home, Script(), {}, coders={"opencode": coder}) as e:
+        rid = await e.start(repo=str(repo), run_id="plain", coder="factory")
+        await e.wait(rid)
+        assert coder.requests == []
+
+
+async def test_an_unknown_engine_is_refused(tmp_home, repo):
+    async with Engine(tmp_home, Script(), {}, coders={"opencode": FakeCoder()}) as e:
+        with pytest.raises(Exception, match="unknown coder engine 'pi'"):
+            await e.start(repo=str(repo), coder="pi")
