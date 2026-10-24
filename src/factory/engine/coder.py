@@ -12,7 +12,7 @@ import logging
 from typing import Any
 
 from dbos import DBOS
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from factory.config import parse_duration
 from factory.domain.issue import PlanOutput
@@ -23,10 +23,6 @@ from factory.engine.steps import jsonable, record_event, sandbox_for, sandbox_sp
 from factory.ports.coder import CoderRequest, CoderTool
 
 log = logging.getLogger("factory.coder")
-
-# Factory's instructions tell the model to finish with its `final_result` tool; OpenCode's is `StructuredOutput`.
-FINAL_TOOL = ("`final_result`", "`StructuredOutput`")
-
 
 def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
     """The JSON Schema with every `$ref` replaced by its definition and the cosmetic `title`s dropped."""
@@ -42,6 +38,15 @@ def inline_refs(schema: dict[str, Any]) -> dict[str, Any]:
         return node
 
     return walk(schema)
+
+
+def problems_with(kind: type[BaseModel], obj: dict[str, Any]) -> str | None:
+    """What is wrong with `obj` as a `kind`, short enough to tell the agent, or None if it is valid."""
+    try:
+        kind.model_validate(obj)
+    except ValidationError as exc:
+        return "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'reply'}: {e['msg']}" for e in exc.errors()[:5])
+    return None
 
 
 def deny_paths(lock: dict[str, Any] | None) -> tuple[str, ...]:
@@ -72,9 +77,10 @@ async def run_coder(run_id: str, node_id: str, params: dict[str, Any], model: st
     plan = params.get("role") == "plan"
     kind = PlanOutput if plan else Outcome
     req = CoderRequest(
-        run_id=run_id, node_id=node_id, model=model, instructions=instructions.replace(*FINAL_TOOL),
+        run_id=run_id, node_id=node_id, model=model, instructions=instructions,
         prompt=_compose_prompt(params.get("prompt", ""), params.get("steering", [])),
         schema=inline_refs(kind.model_json_schema()), sandbox=sandbox_spec(run),
+        check=lambda obj: problems_with(kind, obj),
         deny_edit=deny_paths(params.get("lock")), routing=cfg.models.routing_for(model),
         timeout_s=parse_duration(cfg.coder.timeout),
         max_output_tokens=cfg.coder.max_response_tokens)
