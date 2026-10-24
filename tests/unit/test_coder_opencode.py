@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from factory.adapters.coder_opencode import GIT_HISTORY, server_config, tool_from_part, usage_of
+from factory.adapters.coder_opencode import (
+    GIT_HISTORY,
+    extract_json,
+    reply_text,
+    server_config,
+    tool_from_part,
+    usage_of,
+)
 from factory.domain.issue import PlanOutput
 from factory.domain.outcome import Outcome
-from factory.engine.coder import deny_paths, inline_refs
+from factory.engine.coder import deny_paths, inline_refs, problems_with
 from factory.ports.coder import CoderRequest
 from factory.ports.sandbox import SandboxSpec
 
@@ -65,6 +72,25 @@ def test_usage_sums_assistant_messages_and_counts_cached_input():
     assert tokens == {"input": 1090, "output": 15, "requests": 2} and cost == 0.75
 
 
-def test_the_structured_result_tool_is_not_reported_as_work():
-    part = {"type": "tool", "id": "p", "tool": "StructuredOutput", "state": {"status": "completed", "input": {}}}
-    assert tool_from_part(part) is None
+def test_the_agents_reply_is_read_as_json_whether_bare_fenced_or_wrapped_in_prose():
+    assert extract_json('{"status": "SUCCESS"}') == ({"status": "SUCCESS"}, None)
+    assert extract_json('```json\n{"status": "SUCCESS"}\n```') == ({"status": "SUCCESS"}, None)
+    assert extract_json('Done. {"status": "FAIL", "notes": "x"} Thanks.')[0] == {"status": "FAIL", "notes": "x"}
+
+
+def test_a_reply_that_is_not_a_json_object_says_what_is_wrong_with_it():
+    assert extract_json("All done!") == (None, "the reply holds no JSON object")
+    assert extract_json('["a"]') == (None, "the reply is not a JSON object")
+    obj, problem = extract_json('{"status": }')
+    assert obj is None and problem.startswith("the reply is not valid JSON")
+
+
+def test_reply_text_joins_only_the_text_parts():
+    reply = {"parts": [{"type": "tool", "text": "x"}, {"type": "text", "text": "{"}, {"type": "text", "text": "}"}]}
+    assert reply_text(reply) == "{}"
+
+
+def test_a_reply_that_is_not_a_valid_outcome_tells_the_agent_which_field():
+    assert problems_with(Outcome, {"status": "SUCCESS"}) is None
+    assert "status" in problems_with(Outcome, {"status": "DONE"})
+    assert "tasks" in problems_with(PlanOutput, {"criteria": [], "build": ""})

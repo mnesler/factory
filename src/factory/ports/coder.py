@@ -18,11 +18,13 @@ class CoderRequest:
     model: str  # OpenRouter slug
     instructions: str  # the system prompt
     prompt: str
-    schema: dict[str, Any]  # JSON Schema of the structured result, with no $ref
+    schema: dict[str, Any]  # JSON Schema of the result the agent replies with, with no $ref
     sandbox: SandboxSpec
     # Paths the agent may not edit: exact paths and globs (the lock's test configuration).
     deny_edit: tuple[str, ...] = ()
     routing: dict[str, Any] | None = None  # OpenRouter's `provider` object for the model (blocked hosts, pins)
+    # Judges the agent's reply: None if acceptable, else what is wrong with it (the agent is told and tries again).
+    check: Callable[[dict[str, Any]], str | None] | None = None
     timeout_s: float = 3600.0
     max_output_tokens: int = 200_000  # one response past this is a runaway: the run is aborted
 

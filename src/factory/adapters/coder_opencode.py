@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -33,6 +34,13 @@ PID_FILE = f"{GUEST_DIR}/opencode.pid"
 # Git subcommands that rewrite history or the branch: Factory snapshots the work tree and owns the branch.
 GIT_HISTORY = ("commit", "push", "pull", "rebase", "reset", "merge", "cherry-pick", "revert", "am", "tag", "stash",
                "switch")
+# How many times the agent is asked for its reply: the first time, then once for each thing wrong with it.
+ATTEMPTS = 3
+# OpenCode's own structured output forces a tool call, which Anthropic refuses for models with mandatory reasoning
+# (Sonnet 5.5), so the agent ends with a JSON reply that is checked here.
+FINAL_REPLY = (
+    "## Final reply\nWhen you are done, reply with only a JSON object that matches this JSON Schema: no prose and no "
+    "code fence. There is no `final_result` tool; ignore any instruction to call one.\n\n{schema}")
 # Our tool names for OpenCode's, so events look the same whichever engine ran the node.
 TOOL_NAMES = {"read": "read_file", "write": "write_file", "edit": "edit_file", "patch": "edit_file",
               "apply_patch": "edit_file", "bash": "shell", "list": "list_dir"}
@@ -65,14 +73,34 @@ def server_config(req: CoderRequest) -> dict[str, Any]:
     }
 
 
+def extract_json(text: str) -> tuple[dict[str, Any] | None, str | None]:
+    """The JSON object in an agent's reply (bare, fenced, or inside a little prose) or what is wrong with the reply."""
+    body = text.strip()
+    if fenced := re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.S):
+        body = fenced.group(1)
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        start, end = body.find("{"), body.rfind("}")
+        if start < 0 or end <= start:
+            return None, "the reply holds no JSON object"
+        try:
+            obj = json.loads(body[start:end + 1])
+        except ValueError as exc:
+            return None, f"the reply is not valid JSON ({exc})"
+    return (obj, None) if isinstance(obj, dict) else (None, "the reply is not a JSON object")
+
+
+def reply_text(reply: dict[str, Any]) -> str:
+    return "".join(str(p.get("text") or "") for p in reply.get("parts") or [] if p.get("type") == "text")
+
+
 def tool_from_part(part: dict[str, Any]) -> CoderTool | None:
     """A finished tool call from a message part, None while it is still pending or running."""
     state = part.get("state") or {}
     if part.get("type") != "tool" or state.get("status") not in ("completed", "error"):
         return None
     name = str(part.get("tool") or "")
-    if name == "StructuredOutput":
-        return None  # the result itself, not work the agent did
     t = state.get("time") or {}
     ms = int(t["end"] - t["start"]) if "start" in t and "end" in t else None
     failed = state.get("status") == "error"
@@ -211,24 +239,47 @@ class OpenCodeCoder:
                         if info.get("role") == "assistant" and out > req.max_output_tokens:
                             await abort(f"a single response wrote {out} tokens, past the {req.max_output_tokens} cap")
 
-        body = {
-            "model": {"providerID": "openrouter", "modelID": req.model},
-            "system": req.instructions,
-            "parts": [{"type": "text", "text": req.prompt}],
-            "format": {"type": "json_schema", "schema": req.schema, "retryCount": 2},
-        }
+        model = {"providerID": "openrouter", "modelID": req.model}
+        body: dict[str, Any] = {
+            "model": model, "parts": [{"type": "text", "text": req.prompt}],
+            "system": f"{req.instructions}\n\n{FINAL_REPLY.format(schema=json.dumps(req.schema))}"}
+        deadline = time.monotonic() + req.timeout_s
+        problem = "the agent ended without a reply"
         reader = asyncio.create_task(read_events())
-        reply: dict[str, Any] = {}
         try:
-            resp = await asyncio.wait_for(http.post(f"/session/{sid}/message", json=body), req.timeout_s)
-            if resp.status_code >= 400:
-                result.error = f"the agent server answered {resp.status_code}: {resp.text[:500]}"
-            else:
+            for _ in range(ATTEMPTS):
+                try:
+                    resp = await asyncio.wait_for(http.post(f"/session/{sid}/message", json=body),
+                                                  max(1.0, deadline - time.monotonic()))
+                except TimeoutError:
+                    await abort(f"the node ran past its {int(req.timeout_s)} s limit")
+                    break
+                except httpx.HTTPError as exc:
+                    result.error = f"the agent server failed: {exc}"
+                    break
+                if resp.status_code >= 400:
+                    result.error = f"the agent server answered {resp.status_code}: {resp.text[:500]}"
+                    break
                 reply = resp.json() if resp.content else {}
-        except TimeoutError:
-            await abort(f"the node ran past its {int(req.timeout_s)} s limit")
-        except httpx.HTTPError as exc:
-            result.error = f"the agent server failed: {exc}"
+                # The message list endpoint is not used: OpenCode 1.18 cannot list sessions that sent a `format`.
+                info = reply.get("info") or {}
+                if info.get("id"):
+                    assistants[info["id"]] = info
+                for part in reply.get("parts") or []:
+                    await finished(part)
+                if err := info.get("error"):
+                    result.error = f"{err.get('name')}: {(err.get('data') or {}).get('message', '')}"
+                    break
+                if stuck:
+                    break
+                obj, problem = extract_json(reply_text(reply))
+                if obj is not None and req.check is not None:
+                    problem = req.check(obj)
+                if problem is None:
+                    result.output = obj
+                    break
+                body = {"model": model, "parts": [{"type": "text", "text": (
+                    f"Your reply was not accepted: {problem}. Reply again with only the JSON object.")}]}
         except asyncio.CancelledError:
             await abort("cancelled")
             raise
@@ -237,19 +288,9 @@ class OpenCodeCoder:
             reader.cancel()
             await asyncio.gather(reader, return_exceptions=True)
 
-        # The message list endpoint cannot be used: OpenCode 1.18 rejects its own stored `json_schema` format there.
-        info = reply.get("info") or {}
-        if info.get("id"):
-            assistants[info["id"]] = info
-        for part in reply.get("parts") or []:
-            await finished(part)
         result.tokens, result.cost = usage_of(list(assistants.values()))
         if stuck:
             result.aborted, result.error = True, stuck[0]
-        elif info.get("structured") is not None:
-            result.output = info["structured"]
-        elif not result.error:
-            err = info.get("error") or {}
-            result.error = (f"{err.get('name')}: {(err.get('data') or {}).get('message', '')}" if err
-                            else "the agent ended without returning a structured result")
+        elif result.output is None and not result.error:
+            result.error = f"the agent's reply was never accepted: {problem}"
         return result

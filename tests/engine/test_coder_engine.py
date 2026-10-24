@@ -41,7 +41,6 @@ async def test_the_agent_is_told_the_tool_it_has_and_which_files_are_locked(tmp_
         rid = await e.start(repo=str(repo))
         await e.wait(rid)
         plan, author, implement = coder.requests
-        assert "`StructuredOutput`" in implement.instructions and "`final_result`" not in implement.instructions
         assert "$ref" not in str(implement.schema) and "$ref" not in str(plan.schema)
         assert author.deny_edit == ()  # the acceptance author writes the locked files
         assert "tests/test_calc.py" in implement.deny_edit and "pytest.ini" in implement.deny_edit
