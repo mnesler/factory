@@ -16,6 +16,7 @@ class SandboxSpec:
     work_dir: Path
     image: str
     network: str | list[str]  # "off", "on", or allowed hosts
+    publish: tuple[int, ...] = ()  # container ports the host must reach, on 127.0.0.1 (a coding agent's server)
 
 
 @dataclass

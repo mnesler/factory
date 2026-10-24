@@ -181,6 +181,15 @@ def repo_copier(cfg: Config, log: Callable[[str], None]) -> Any:
                       webhook_secret=os.environ.get("FACTORY_GITEA_WEBHOOK_SECRET", ""), log=log)
 
 
+def build_coders(cfg: Config, sandboxes: dict[str, Any]) -> dict[str, Any]:
+    """The off-the-shelf coding agents `[coder] engine` can select; Factory's own loop needs none."""
+    if cfg.coder.engine == "opencode":
+        from factory.adapters.coder_opencode import OpenCodeCoder
+
+        return {"opencode": OpenCodeCoder(sandboxes["container"], cfg.coder.opencode_bin)}
+    return {}
+
+
 def build_container(cfg: Config, **overrides: Any) -> Container:
     """Instantiate the selected adapters. Keyword overrides replace a port's adapter (tests)."""
     from factory.engine.forge_projection import forge_escalation_handler
@@ -200,6 +209,7 @@ def build_container(cfg: Config, **overrides: Any) -> Container:
         models=pick("models", cfg.models.backend),
         notifier=overrides.get("notifier") or build_notifier(cfg, forge_escalation_handler),
         sandboxes=sandboxes,
+        coders=overrides.get("coders") or build_coders(cfg, sandboxes),
         forge=overrides.get("forge") or (build("forge", cfg.forge.backend, cfg) if cfg.forge.backend else None),
         ci=overrides.get("ci") or (build("ci", cfg.ci.backend, cfg) if cfg.ci.backend else None),
         observability=overrides.get("observability") or (

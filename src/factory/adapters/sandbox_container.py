@@ -75,9 +75,18 @@ class ContainerSandbox:
         else:
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += self._network_args(spec)
+        for port in spec.publish:
+            args += ["-p", f"127.0.0.1::{port}"]
         args += [spec.image, "sleep", "infinity"]
         self._cli(*args)
         self._cli("exec", name, "mkdir", "-p", "/tmp/home", check=False)
+
+    def host_port(self, run_id: str, port: int) -> int | None:
+        """The 127.0.0.1 port the host reaches the container's `port` on, None if it was not published."""
+        proc = self._cli("port", self.container_name(run_id), f"{port}/tcp", check=False)
+        lines = proc.stdout.strip().splitlines() if proc.returncode == 0 else []
+        found = lines[0].rsplit(":", 1)[-1] if lines else ""
+        return int(found) if found.isdigit() else None
 
     def _network_args(self, spec: SandboxSpec) -> list[str]:
         net = spec.network

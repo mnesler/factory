@@ -31,6 +31,15 @@ class StorageCfg(BaseModel):
     url: str | None = None
 
 
+class CoderCfg(BaseModel):
+    """The agent that runs codergen nodes: Factory's own loop, or an off-the-shelf one inside the sandbox."""
+
+    engine: Literal["factory", "opencode"] = "factory"
+    opencode_bin: str = ""  # path to the opencode binary on the host; empty looks it up on PATH and in ~/.opencode/bin
+    timeout: str = "60m"  # wall-clock limit for one node
+    max_response_tokens: int = 200_000  # a single response past this is a runaway (see CoderRequest)
+
+
 class DaemonCfg(BaseModel):
     port: int = 8765
     concurrency: int = 2
@@ -288,6 +297,7 @@ class Config(BaseModel):
     storage: StorageCfg = Field(default_factory=StorageCfg)
     daemon: DaemonCfg = Field(default_factory=DaemonCfg)
     sandbox: SandboxCfg = Field(default_factory=SandboxCfg)
+    coder: CoderCfg = Field(default_factory=CoderCfg)
     models: ModelsCfg = Field(default_factory=ModelsCfg)
     judges: JudgesCfg = Field(default_factory=JudgesCfg)
     watchdog: WatchdogCfg = Field(default_factory=WatchdogCfg)

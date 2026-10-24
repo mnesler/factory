@@ -11,6 +11,7 @@ from dbos import DBOS
 
 from factory.domain.watchdog import HUMAN_ONLY, JUDGED, allowed_actions
 from factory.engine.runtime import blocking, c
+from factory.ports.coder import AGENT_PORT
 from factory.ports.notifier import Notification
 from factory.ports.sandbox import SandboxSpec
 from factory.telemetry import PAUSES, RUN_DURATION, RUN_TOKENS, RUNS_FINISHED, TRIPS
@@ -57,7 +58,8 @@ def sandbox_spec(run: dict[str, Any]) -> SandboxSpec:
     opts = run.get("options") or {}
     return SandboxSpec(run_id=run["id"], work_dir=paths.work,
                        image=opts.get("image") or cont.config.sandbox.image,
-                       network=opts.get("network") or cont.config.sandbox.network)
+                       network=opts.get("network") or cont.config.sandbox.network,
+                       publish=(AGENT_PORT,) if cont.config.coder.engine != "factory" else ())
 
 
 def sandbox_for(run: dict[str, Any]):
