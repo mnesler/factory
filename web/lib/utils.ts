@@ -53,3 +53,9 @@ export function tokens(n?: number | null) {
   if (n >= 1e6) return `${+(n / 1e6).toFixed(2)}M`;
   return n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n);
 }
+
+/** USD, with cents; under a cent shows as "<$0.01" so a cheap run is not mistaken for a free one. */
+export function usd(n?: number | null) {
+  if (n == null) return "";
+  return n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`;
+}

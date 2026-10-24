@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Any
 
 from dbos import DBOS
@@ -89,6 +90,7 @@ async def run_coder(run_id: str, node_id: str, params: dict[str, Any], model: st
         schema=inline_refs(kind.model_json_schema()), sandbox=sandbox_spec(run),
         check=lambda obj: problems_with(kind, obj),
         deny_edit=deny_paths(params.get("lock")), routing=cfg.models.routing_for(model),
+        prices=cfg.coder.price_of(model),
         timeout_s=parse_duration(cfg.coder.timeout),
         max_output_tokens=cfg.coder.max_response_tokens)
     seq = 0
@@ -107,6 +109,15 @@ async def run_coder(run_id: str, node_id: str, params: dict[str, Any], model: st
     sha = await blocking(ws.snapshot, run_id, entry_sha, f"{node_id}:coder")
     out: dict[str, Any] = {"sha": sha, "tokens": res.tokens, "restarts": 0, "kind": "plan" if plan else "outcome",
                            "tool_lines": [tool_line(t) for t in res.tools]}
+    if res.tokens.get("requests"):
+        # One row for the node, so the run's cost and the Providers page include it (the agent's own requests are not
+        # visible one by one).
+        await blocking(cont.storage.model_requests.insert, {
+            "run_id": run_id, "role": node_id, "model": model, "provider": coder.name,
+            "finish_reason": "agent",  # a whole node, not one response: kept out of the cut-off statistics
+            "input_tokens": res.tokens["input"], "output_tokens": res.tokens["output"], "cost": res.cost,
+            "max_output": None, "duration_ms": None, "generation_id": None, "created_at": datetime.now(UTC)},
+            f"{base_key}:usage")
     await record_event(run_id, node_id, "coder_usage", {"engine": coder.name, "model": model, "cost": res.cost,
                                                         "tokens": res.tokens, "error": res.error,
                                                         "attempts": [asdict(a) for a in res.attempts]})

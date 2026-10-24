@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from factory.engine import service
 from factory.ports.coder import CoderResult
 from factory.testing import make_python_repo
 from tests.engine.fake_coder import FakeCoder
@@ -99,3 +100,27 @@ async def test_an_unknown_engine_is_refused(tmp_home, repo):
     async with Engine(tmp_home, Script(), {}, coders={"opencode": FakeCoder()}) as e:
         with pytest.raises(Exception, match="unknown coder engine 'pi'"):
             await e.start(repo=str(repo), coder="pi")
+
+
+async def test_a_coder_run_has_a_cost_and_a_story_total(tmp_home, repo):
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": FakeCoder()}) as e:
+        rid = await e.start(repo=str(repo), run_id="priced")
+        await e.wait(rid)
+        rows = e.c.storage.model_requests.cost_by_run()
+        assert rows[rid] == pytest.approx(0.03)  # AuthorAcceptance 0.01 + Implement 0.02
+        assert (await service.get_run(rid))["run"]["cost"] == pytest.approx(0.03)
+        assert next(r for r in await service.list_runs() if r["id"] == rid)["cost"] == pytest.approx(0.03)
+        # A forge issue's attempts add up: this run is attempt 2, and an earlier attempt cost 1.25.
+        e.c.storage.model_requests.insert({"run_id": "first", "role": "x", "model": "m", "input_tokens": 1,
+                                           "output_tokens": 1, "cost": 1.25}, "first-1")
+        for run_id, attempt in (("first", 1), (rid, 2)):
+            e.c.storage.forge_runs.upsert(run_id, {"repo": "o/r", "issue_number": 7, "attempt": attempt,
+                                                   "branch": f"b{attempt}", "state": "done"}, f"f{attempt}")
+        assert (await service.get_run(rid))["run"]["story_cost"] == pytest.approx(1.28)
+
+
+async def test_node_rows_stay_out_of_the_cut_off_statistics(tmp_home, repo):
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": FakeCoder()}) as e:
+        await e.wait(await e.start(repo=str(repo), run_id="stats"))
+        row = next(r for r in e.c.storage.model_requests.stats() if r["provider"] == "fake")
+        assert row["requests"] == 3 and row["truncated"] == 0

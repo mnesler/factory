@@ -199,12 +199,28 @@ def with_waiting(run: dict[str, Any], waiting: dict[str, str]) -> dict[str, Any]
     return {**run, "waiting_for_worker": waiting.get(run.get("workflow_id") or run["id"])}
 
 
+async def costs_for(runs: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Per run: `cost` (USD of its model requests) and, for a forge run, `story_cost` over all attempts at its issue."""
+    cont = c()
+    by_run = await blocking(cont.storage.model_requests.cost_by_run)
+    forge = await blocking(cont.storage.forge_runs.list)
+    story = {(f["repo"], f["issue_number"]): 0.0 for f in forge}
+    for f in forge:
+        story[(f["repo"], f["issue_number"])] += by_run.get(f["run_id"], 0.0)
+    out: dict[str, dict[str, float]] = {}
+    for f in forge:
+        out[f["run_id"]] = {"story_cost": story[(f["repo"], f["issue_number"])]}
+    for r in runs:
+        out[r["id"]] = {**out.get(r["id"], {}), "cost": by_run.get(r["id"], 0.0)}
+    return out
+
+
 async def get_run(run_id: str) -> dict[str, Any]:
     cont = c()
     run = await blocking(cont.storage.runs.get, run_id)
     if run is None:
         raise ServiceError(f"no run {run_id!r}", 404)
-    run = with_waiting(run, await waiting_for_worker())
+    run = {**with_waiting(run, await waiting_for_worker()), **(await costs_for([run])).get(run_id, {})}
     events = await blocking(cont.storage.events.list, run_id, 0, 100000,
                             ["node_started", "node_outcome"])
     nodes: dict[str, dict[str, Any]] = {}
@@ -399,7 +415,8 @@ async def list_runs(limit: int = 200) -> list[dict[str, Any]]:
     rows = await blocking(cont.storage.runs.list, limit)
     applied = {e["run_id"] for e in await blocking(cont.storage.events.list, None, 0, 100000, ["applied"])}
     waiting = await waiting_for_worker()
-    return [{**with_waiting(r, waiting), "applied": r["id"] in applied} for r in rows]
+    costs = await costs_for(rows)
+    return [{**with_waiting(r, waiting), **costs.get(r["id"], {}), "applied": r["id"] in applied} for r in rows]
 
 
 async def steer(run_id: str, message: str, node: str | None = None, request_id: str | None = None) -> dict[str, Any]:

@@ -22,6 +22,7 @@ class CoderRequest:
     sandbox: SandboxSpec
     # Paths the agent may not edit: exact paths and globs (the lock's test configuration).
     deny_edit: tuple[str, ...] = ()
+    prices: dict[str, float] | None = None  # USD per million tokens: input, output, cache_read, cache_write
     routing: dict[str, Any] | None = None  # OpenRouter's `provider` object for the model (blocked hosts, pins)
     # Judges the agent's reply: None if acceptable, else what is wrong with it (the agent is told and tries again).
     check: Callable[[dict[str, Any]], str | None] | None = None
