@@ -32,6 +32,7 @@ export type Run = {
   head_sha?: string | null;
   pause?: Pause | null;
   tokens: { input?: number; output?: number; requests?: number };
+  cost?: number; story_cost?: number;
   error?: string | null;
   applied?: boolean;
 };

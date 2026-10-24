@@ -94,3 +94,17 @@ def test_a_reply_that_is_not_a_valid_outcome_tells_the_agent_which_field():
     assert problems_with(Outcome, {"status": "SUCCESS"}) is None
     assert "status" in problems_with(Outcome, {"status": "DONE"})
     assert "tasks" in problems_with(PlanOutput, {"criteria": [], "build": ""})
+
+
+def test_prices_follow_the_undated_slug_and_reach_the_agents_model_config():
+    from factory.config import CoderCfg
+
+    cfg = CoderCfg()
+    sonnet = cfg.price_of("anthropic/claude-sonnet-5.5-20260928")
+    assert sonnet == {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5}
+    assert cfg.price_of("some/unlisted-model-20260101") is None
+    assert CoderCfg(prices={"some/unlisted-model": {"input": 1.0, "output": 2.0}}).price_of(
+        "some/unlisted-model-20260101") == {"input": 1.0, "output": 2.0}
+    model = server_config(request(prices=sonnet))["provider"]["openrouter"]["models"]["m"]
+    assert model["cost"] == sonnet
+    assert "cost" not in server_config(request())["provider"]["openrouter"]["models"]["m"]

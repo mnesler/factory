@@ -62,6 +62,7 @@ def server_config(req: CoderRequest) -> dict[str, Any]:
         "share": "disabled",
         # Factory pins models by dated slug, which OpenCode's catalog does not list: declare the node's model.
         "provider": {"openrouter": {"models": {req.model: {"name": req.model, **(
+            {"cost": req.prices} if req.prices else {}), **(
             {"options": {"provider": req.routing}} if req.routing else {})}}}},
         "permission": {
             "question": "deny",  # the agent asking a human, who is not there

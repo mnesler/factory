@@ -257,7 +257,8 @@ def status(run_id: str | None = typer.Argument(None)) -> None:
             tokens = r.get("tokens") or {}
             typer.echo(f"{r['id']:<44} {r['status']:<16} {r.get('current_node') or '':<18} "
                        f"round {r.get('round', 0)}/{r.get('round_cap', 0)}  "
-                       f"tok {tokens.get('input', 0)}/{tokens.get('output', 0)}  {r['goal'][:50]}")
+                       f"tok {tokens.get('input', 0)}/{tokens.get('output', 0)}  ${r.get('cost', 0):.2f}  "
+                       f"{r['goal'][:50]}")
         pending = api("GET", "/api/upgrade-runs")
         if pending:
             typer.echo(f"\n{len(pending)} run(s) pending under an older workflow version: factory upgrade-runs")
@@ -269,6 +270,8 @@ def status(run_id: str | None = typer.Argument(None)) -> None:
     typer.echo(f"goal: {r['goal']}")
     typer.echo(f"tokens: in {tokens.get('input', 0)}  out {tokens.get('output', 0)}  "
                f"requests {tokens.get('requests', 0)}")
+    story = f"  (all attempts at the issue: ${r['story_cost']:.2f})" if "story_cost" in r else ""
+    typer.echo(f"cost: ${r.get('cost', 0):.2f}{story}")
     if r.get("error"):
         typer.echo(f"error: {r['error']}")
     for n in d["nodes"]:

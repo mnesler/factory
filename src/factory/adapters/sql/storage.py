@@ -647,8 +647,9 @@ class ModelRequestsRepo(_Repo):
         Cut off means finish reason `length` or output reaching the cap: some hosts (Wafer) report `tool_call` for a
         response stopped at the cap. Rows from before caps count from DEFAULT_MAX_OUTPUT, which no real one reached."""
         t = S.model_requests
-        cut_off = or_(t.c.finish_reason == "length",
-                      t.c.output_tokens >= func.coalesce(t.c.max_output, DEFAULT_MAX_OUTPUT))
+        cut_off = and_(func.coalesce(t.c.finish_reason, "") != "agent",  # "agent" rows are whole nodes, not responses
+                       or_(t.c.finish_reason == "length",
+                           t.c.output_tokens >= func.coalesce(t.c.max_output, DEFAULT_MAX_OUTPUT)))
         q = select(t.c.model, t.c.provider, func.count().label("requests"),
                    func.sum(case((cut_off, 1), else_=0)).label("truncated"),
                    func.sum(case((t.c.finish_reason == "error", 1), else_=0)).label("errors"),
@@ -660,6 +661,12 @@ class ModelRequestsRepo(_Repo):
             q = q.where(t.c.created_at >= since)
         with self.s.read() as conn:
             return [_row(r) for r in conn.execute(q)]
+
+    def cost_by_run(self) -> dict[str, float]:
+        t = S.model_requests
+        q = select(t.c.run_id, func.sum(t.c.cost)).where(t.c.run_id.is_not(None)).group_by(t.c.run_id)
+        with self.s.read() as conn:
+            return {run_id: float(cost or 0) for run_id, cost in conn.execute(q)}
 
 
 class IncidentsRepo(_Repo):

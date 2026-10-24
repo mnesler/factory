@@ -19,7 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, type Postmortem, type Run, type RunEvent } from "@/lib/api";
 import { useEventStream } from "@/lib/sse";
 import { StatusBadge } from "@/lib/status";
-import { duration, shortSha } from "@/lib/utils";
+import { duration, shortSha, usd } from "@/lib/utils";
 
 function nodeStates(events: RunEvent[]) {
   const states: Record<string, { status: string; visits: number }> = {};
@@ -95,7 +95,8 @@ function RunView({ id }: { id: string }) {
           <h1 className="text-lg font-semibold">{issue ? `#${issue.number} ${issue.title}` : run.goal}</h1>
           <p className="text-sm text-muted-foreground">
             graph {run.graph_name} · round {run.round}/{run.round_cap} · {duration(run.created_at, run.finished_at)} · tokens{" "}
-            {(run.tokens?.input ?? 0).toLocaleString()} in / {(run.tokens?.output ?? 0).toLocaleString()} out
+            {(run.tokens?.input ?? 0).toLocaleString()} in / {(run.tokens?.output ?? 0).toLocaleString()} out · cost {usd(run.cost ?? 0)}
+            {run.story_cost != null && ` (all attempts at the issue: ${usd(run.story_cost)})`}
             {run.head_sha && ` · head ${shortSha(run.head_sha)}`}
             {forge?.sealed_sha && ` · sealed ${shortSha(forge.sealed_sha)}`}
           </p>

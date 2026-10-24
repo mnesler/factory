@@ -9,7 +9,7 @@ import { PHASES, phaseOf } from "@/components/run/pipeline";
 import { api, type Run } from "@/lib/api";
 import { useEventStream } from "@/lib/sse";
 import { StatusBadge } from "@/lib/status";
-import { dateTime, duration, runHref } from "@/lib/utils";
+import { dateTime, duration, runHref, usd } from "@/lib/utils";
 
 function title(r: Run) {
   const issue = r.options?.issue;
@@ -46,6 +46,10 @@ const columns: ColumnDef<Run>[] = [
   {
     id: "tokens", header: "Tokens", accessorFn: (r) => (r.tokens?.input ?? 0) + (r.tokens?.output ?? 0),
     cell: ({ row }) => `${(row.original.tokens?.input ?? 0).toLocaleString()} / ${(row.original.tokens?.output ?? 0).toLocaleString()}`,
+  },
+  {
+    id: "cost", header: "Cost", accessorFn: (r) => r.cost ?? 0,
+    cell: ({ row }) => <span title={row.original.story_cost != null ? `All attempts at this issue: ${usd(row.original.story_cost)}` : undefined}>{usd(row.original.cost ?? 0)}</span>,
   },
 ];
 
