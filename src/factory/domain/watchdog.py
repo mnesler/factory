@@ -14,7 +14,7 @@ WINDOW_ROUNDS = 30
 HUMAN_ONLY = frozenset({
     "provider_credit", "provider_unavailable", "baseline_red", "checkred", "plan_criteria", "round_cap",
     "ci_infra", "external_push", "lock_conflict", "exit_check", "needs_migration", "model_output",
-    "no_change", "stage_fail",
+    "no_change", "stage_fail", "test_repair",
 })
 JUDGED = frozenset({"loop", "error_cascade", "stagnation", "no_progress", "review_repeat", "ci_repeat"})
 
@@ -30,6 +30,7 @@ SIGNAL_ACTIONS: dict[str, tuple[str, ...]] = {
     "provider_unavailable": ("continue", "abort_run"),
     "model_output": ("continue", "steer", "abort_run"),
     "stage_fail": ("continue", "steer", "abort_run"),
+    "test_repair": ("continue", "steer", "abort_run"),
     "ci_infra": ("continue", "abort_run"),
     "external_push": ("continue", "restart_node", "abort_run"),
     "lock_conflict": ("continue", "abort_run"),

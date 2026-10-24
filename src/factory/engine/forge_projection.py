@@ -97,6 +97,17 @@ async def post_plan_comment(run_id: str, plan: dict[str, Any]) -> None:
     await blocking(post)
 
 
+async def post_lock_amended_comment(run_id: str, body: str, diff: str) -> None:
+    def post() -> None:
+        got = _forge_ctx(run_id)
+        if got:
+            forge, _run, fr = got
+            text = f"**Locked tests were repaired.** {body}\n\n```diff\n{diff[:6000]}\n```"
+            forge.upsert_comment(fr["repo"], fr["issue_number"], f"{run_id}:lock_amended", text)
+
+    await blocking(post)
+
+
 def on_resume(run_id: str) -> None:
     got = _forge_ctx(run_id)
     if got:

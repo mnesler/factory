@@ -206,6 +206,27 @@ async def seal(run_id: str, verify_sha: str, lock_d: dict[str, Any] | None) -> d
 
 
 @DBOS.step()
+async def amend_lock(run_id: str, impl_sha: str, old_lock_d: dict[str, Any],
+                     new_lock_d: dict[str, Any]) -> dict[str, Any]:
+    """Put the repaired locked files on top of the implementation, as a commit; returns it and the repair's diff."""
+    cont = c()
+    ws = cont.workspace
+    excl = cont.config.sandbox.clean_exclude
+    old, new = lock_from(old_lock_d), lock_from(new_lock_d)
+    assert old is not None and new is not None
+    await blocking(ws.restore, run_id, impl_sha, excl)
+    files_now = await blocking(ws.files_at, run_id, impl_sha)
+    files_lock = await blocking(ws.files_at, run_id, new.lock_sha)
+    await blocking(ws.overlay, run_id, new.lock_sha, new.paths, absent_overlay_paths(new, files_now, files_lock))
+    sha = await blocking(ws.commit_worktree, run_id, impl_sha, "RepairTests: amended locked tests")
+    await blocking(ws.restore, run_id, sha, excl)
+    diff = await blocking(ws.diff, run_id, old.lock_sha, new.lock_sha)
+    out = {"sha": sha, "diff": diff}
+    await blocking(cont.storage.events.append, run_id, "RepairTests", "amend_lock", {"sha": sha}, step_key())
+    return out
+
+
+@DBOS.step()
 async def rebaseline(run_id: str, base_sha: str, lock_d: dict[str, Any]) -> dict[str, Any]:
     """CheckRed step 1 only, at a new base (lock rebase, Section 9.11)."""
     cont = c()

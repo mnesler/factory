@@ -6,7 +6,13 @@ from collections.abc import Mapping
 from typing import Any
 
 from factory.domain.graph import Graph, register_graph
-from factory.domain.prompts import AUTHOR_ACCEPTANCE_PROMPT, IMPLEMENT_PROMPT, PLAN_PROMPT, REVIEW_PROMPT
+from factory.domain.prompts import (
+    AUTHOR_ACCEPTANCE_PROMPT,
+    IMPLEMENT_PROMPT,
+    PLAN_PROMPT,
+    REPAIR_TESTS_PROMPT,
+    REVIEW_PROMPT,
+)
 
 
 def same_sha(ctx: Mapping[str, Any]) -> bool:
@@ -22,6 +28,8 @@ def _front(g: Graph, approve_plan: bool) -> Graph:
     g.node("CheckRed", "check_red", options={"budget": 2})
     g.node("Implement", "codergen", role="implement", prompt=IMPLEMENT_PROMPT, fidelity="summary:medium")
     g.node("Verify", "verify", goal_gate=True, retry_target="Implement")
+    # Implement reported a locked test as wrong: repair just that test and keep the implementation.
+    g.node("RepairTests", "repair_tests", role="author_acceptance", prompt=REPAIR_TESTS_PROMPT, fidelity="compact")
     g.node("Exit", "exit")
     g.edge("Start", "Plan")
     g.edge("Plan", "AuthorAcceptance")
@@ -36,6 +44,8 @@ def _front(g: Graph, approve_plan: bool) -> Graph:
     g.edge("CheckRed", "AuthorAcceptance", "context.checkred.result=vacuous")
     g.edge("CheckRed", "AuthorAcceptance", "context.checkred.result=invalid")
     g.edge("Implement", "Verify")
+    g.edge("Verify", "RepairTests", "outcome=fail && context.verify.repairable=true", weight=10)
+    g.edge("RepairTests", "Implement")
     g.edge("Verify", "Implement", "outcome=fail")
     return g
 

@@ -1,0 +1,113 @@
+"""A locked test that is itself wrong is repaired in place: the implementation is kept and the user is told."""
+
+from __future__ import annotations
+
+import pytest
+
+from factory.ports.coder import CoderResult, CoderTool
+from factory.testing import make_python_repo
+from tests.engine.fake_coder import OK, FakeCoder
+from tests.engine.harness import Engine
+from tests.engine.scripts import Script
+
+pytestmark = pytest.mark.asyncio
+
+OPENCODE = {"coder": {"engine": "opencode"}}
+DEFECT_KEY = "agent.Implement.defective_tests"
+
+# test_bad passes `a` twice: it raises TypeError whatever add() does, so no implementation can satisfy it.
+BROKEN = '''from calc import add
+
+
+def test_add():
+    assert add(2, 3) == 5
+
+
+def test_bad():
+    assert add(1, **{"a": 2}) == 3
+'''
+FIXED = BROKEN.replace('add(1, **{"a": 2})', 'add(1, **{"b": 2})')
+MAPPING = '[criteria]\nAC1 = ["tests/test_calc.py::test_add", "tests/test_calc.py::test_bad"]\n'
+
+
+class Defective(FakeCoder):
+    """AuthorAcceptance locks a broken test; Implement says so; RepairTests fixes it (or does what `repair` says)."""
+
+    def __init__(self, repair=None, report=True):
+        super().__init__()
+        self.repair = repair
+        self.report = report
+
+    async def run(self, req, on_tool):
+        if req.node_id == "AuthorAcceptance":
+            result = await super().run(req, on_tool)
+            work = req.sandbox.work_dir
+            (work / "tests/test_calc.py").write_text(BROKEN)
+            key = next(p.stem for p in (work / ".factory/acceptance").glob("*.toml"))
+            (work / ".factory/acceptance" / f"{key}.toml").write_text(MAPPING)
+            return result
+        if req.node_id == "Implement":
+            result = await super().run(req, on_tool)
+            if self.report:
+                result.output = {**OK, "status": "PARTIAL_SUCCESS", "context_updates": {
+                    DEFECT_KEY: {"tests/test_calc.py::test_bad": "add() gets `a` twice, so it raises TypeError"}}}
+            return result
+        if req.node_id == "RepairTests":
+            self.requests.append(req)
+            work = req.sandbox.work_dir
+            if self.repair:
+                self.repair(work)
+            else:
+                (work / "tests/test_calc.py").write_text(FIXED)
+            tool = CoderTool("edit_file", {"filePath": "tests/test_calc.py"}, "ok", False)
+            await on_tool(tool)
+            return CoderResult(output={**OK, "notes": "test_bad passed `a` twice; it now passes `b`"},
+                               tokens={"input": 50, "output": 5, "requests": 2}, tools=[tool])
+        return await super().run(req, on_tool)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return make_python_repo(tmp_path / "repo")
+
+
+async def test_a_defective_locked_test_is_repaired_and_the_implementation_is_kept(tmp_home, repo):
+    coder = Defective()
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": coder}) as e:
+        rid = await e.start(repo=str(repo), run_id="repair")
+        res = await e.wait(rid)
+        assert res["status"] == "succeeded", e.describe(rid)
+        assert e.node_sequence(rid) == ["Start", "Plan", "AuthorAcceptance", "CheckRed", "Implement", "Verify",
+                                        "RepairTests", "Implement", "Verify"]
+        # Implement was entered again with its own work, not from the locked tests.
+        assert (coder.requests[-1].sandbox.work_dir / "calc.py").exists()
+        amended = e.events(rid, "lock_amended")[0]["payload"]
+        assert amended["tests"] == ["tests.test_calc::test_bad"]
+        assert 'add(1, **{"b": 2})' in amended["diff"] and 'add(1, **{"a": 2})' in amended["diff"]
+        assert "raises TypeError" in amended["reasons"]["tests.test_calc::test_bad"]
+        note = next(n for n in e.notifier.sent if n.signal == "test_repair")
+        assert "Locked tests repaired" in note.title
+        assert [r.node_id for r in coder.requests].count("RepairTests") == 1
+
+
+async def test_a_repair_that_makes_the_test_pass_without_the_feature_is_refused(tmp_home, repo):
+    def trivial(work):
+        (work / "tests/test_calc.py").write_text(BROKEN.replace("from calc import add\n", "").replace(
+            'assert add(1, **{"a": 2}) == 3', "assert True"))
+
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": Defective(repair=trivial)}) as e:
+        rid = await e.start(repo=str(repo), run_id="trivial")
+        pause = await e.wait_pause(rid, "test_repair")
+        assert "not red" in pause["summary"] or "vacuous" in pause["summary"], pause["summary"]
+        assert not e.events(rid, "lock_amended")
+
+
+async def test_a_repair_that_edits_an_implementation_file_is_refused(tmp_home, repo):
+    def sneaky(work):
+        (work / "tests/test_calc.py").write_text(FIXED)
+        (work / "calc.py").write_text("def add(a, b):\n    return 0\n")
+
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": Defective(repair=sneaky)}) as e:
+        rid = await e.start(repo=str(repo), run_id="sneaky")
+        pause = await e.wait_pause(rid, "test_repair")
+        assert "not locked tests: calc.py" in pause["summary"]

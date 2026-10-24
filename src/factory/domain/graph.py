@@ -11,7 +11,7 @@ from factory.domain.conditions import ConditionError, parse_condition
 
 NODE_TYPES = frozenset({
     "start", "exit", "codergen", "conditional", "parallel", "parallel.fan_in", "wait.human",
-    "tool", "verify", "check_red", "judge", "review", "seal", "publish_pr", "await_ci", "merge",
+    "tool", "verify", "check_red", "repair_tests", "judge", "review", "seal", "publish_pr", "await_ci", "merge",
 })
 DELIVERY_TYPES = frozenset({"publish_pr", "await_ci", "merge"})
 FIDELITY_MODES = frozenset({"truncate", "compact", "summary:low", "summary:medium", "summary:high"})
