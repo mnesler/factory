@@ -24,6 +24,7 @@ from factory.domain.postmortem import OVERLAY_TARGETS, apply_overlays
 from factory.domain.routing import allowed_updates, check_goal_gates, next_node, retry_key
 from factory.domain.watchdog import Trip, detect_no_progress, detect_review_repeat, findings_signature
 from factory.engine import gate as gate_steps
+from factory.engine.coder import coder_workflow
 from factory.engine.codergen import codergen_workflow, outcome_from
 from factory.engine.runtime import blocking, c, queue
 from factory.engine.steps import (
@@ -181,7 +182,8 @@ async def run_codergen(run_id: str, node: Node, state: dict[str, Any], graph: Gr
     }
     work = await queue("work")
     with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
-        handle = await work.enqueue_async(codergen_workflow, run_id, node.id, n, params)
+        engine = coder_workflow if c().config.coder.engine != "factory" else codergen_workflow
+        handle = await work.enqueue_async(engine, run_id, node.id, n, params)
     res = await handle.get_result()
     state["sha"] = res["sha"]
     for k, v in (res.get("tokens") or {}).items():
