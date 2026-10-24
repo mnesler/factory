@@ -458,7 +458,12 @@ async def build_session(run_id: str, node_id: str, sha: str, model_name: str, ru
         proj_text += "\n[Project instructions truncated at 32KB]"
     subjects = await blocking(ws.log_subjects, run_id, sha, 10)
     changed = await blocking(ws.changed_paths, run_id, (run or {}).get("base_sha") or sha, sha)
-    env = (f"Working directory: /work\nBranch: {branch}\nPlatform: linux (sandbox; host {platform.system()})\n"
+    workdir = "/work"
+    if (((run or {}).get("options") or {}).get("sandbox") or cont.config.sandbox.backend) == "none":
+        # No container: /work does not exist, and shell commands run in the checkout on the host.
+        workdir = (f"{ws.paths(run_id).work} (this is the \"/work\" the rules mention; shell commands run here "
+                   "with the host's filesystem, and /tmp is the host's shared /tmp)")
+    env = (f"Working directory: {workdir}\nBranch: {branch}\nPlatform: linux (sandbox; host {platform.system()})\n"
            f"Date: {datetime.now(UTC).date().isoformat()}\nModel: {model_name}\nNode: {node_id}")
     git = (f"Branch: {branch}\nChanged since the run's base: {len(changed)} file(s)\n"
            "Recent commits:\n" + "\n".join(f"- {s}" for s in subjects))

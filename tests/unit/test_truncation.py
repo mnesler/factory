@@ -29,3 +29,12 @@ def test_limits_per_tool():
     assert len(truncate_output("write_file", "z" * 5000)) < 1200
     assert truncate_output("read_file", "short") == "short"
     assert truncate_lines("a\nb", 10) == "a\nb"
+
+
+def test_truncated_output_names_where_the_rest_is_saved():
+    text = "\n".join(f"line {i}" for i in range(1000))
+    out = truncate_output("shell", text, ".factory-out/Implement-2.txt")
+    assert "[... 744 lines omitted; full output at .factory-out/Implement-2.txt ...]" in out
+    wide = truncate_output("shell", "x" * 100_000, ".factory-out/Implement-2.txt")
+    assert "saved at .factory-out/Implement-2.txt" in wide and "event log" not in wide
+    assert "event log" in truncate_output("shell", "x" * 100_000)

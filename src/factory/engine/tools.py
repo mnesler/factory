@@ -14,7 +14,7 @@ from dbos import DBOS
 
 from factory.domain.globs import matches, matches_any
 from factory.domain.normalize import normalize_args, normalize_error, short_hash
-from factory.domain.truncation import truncate_output
+from factory.domain.truncation import OUTPUT_DIR, is_truncated, truncate_output
 from factory.engine.runtime import blocking, c
 from factory.engine.steps import jsonable, sandbox_for, sandbox_spec, step_key
 from factory.ports.sandbox import DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS
@@ -191,6 +191,22 @@ def do_list_dir(work: Path, args: dict[str, Any]) -> str:
     return "\n".join(lines) or "[empty directory]"
 
 
+def save_full_output(work: Path, node_id: str, seq: int, text: str) -> str:
+    """Keep the whole output where the model can read it back; returns its path relative to the work tree."""
+    name = f"{OUTPUT_DIR}/{re.sub(r'[^A-Za-z0-9_.-]', '_', node_id)}-{seq}.txt"
+    target = work / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    return name
+
+
+def change_digest(paths: list[str], limit: int = 5) -> str:
+    if not paths:
+        return "[no files changed]"
+    shown = ", ".join(paths[:limit]) + (f" and {len(paths) - limit} more" if len(paths) > limit else "")
+    return f"[changed: {shown}]"
+
+
 def paths_touched(tool: str, args: dict[str, Any], output: str) -> list[str]:
     if tool in ("read_file", "write_file", "edit_file"):
         return [args.get("path", "")]
@@ -243,7 +259,11 @@ async def _run_tool(run_id: str, node_id: str, base_sha: str, tool: str, args: d
     sha = base_sha
     if tool in MUTATING:
         sha = await blocking(ws.snapshot, run_id, base_sha, f"{node_id}:{seq}")
-    text = truncate_output(tool, full)
+    saved_as = (await blocking(save_full_output, work, node_id, seq, full)
+                if tool in ("shell", "grep") and is_truncated(tool, full) else None)
+    text = truncate_output(tool, full, saved_as)
+    if tool == "shell":
+        text += "\n" + change_digest(await blocking(ws.changed_paths, run_id, base_sha, sha))
     blob = await blocking(cont.storage.blobs.put, full.encode()) if len(full) != len(text) else None
     payload = {
         "tool": tool, "args": _display_args(tool, args), "output": text, "blob": blob, "sha": sha,
