@@ -205,6 +205,7 @@ def run(
     model: list[str] = typer.Option([], "--model", help="ROLE=SLUG model override (repeatable)."),
     suite: str | None = typer.Option(None, "--suite", help="Model suite, e.g. claude or open-weight; --model wins."),
     sandbox: str | None = typer.Option(None, help="Sandbox backend; `none` runs tools on this machine."),
+    coder: str | None = typer.Option(None, help="Inner-loop engine for this run: factory or opencode."),
     run_id: str | None = typer.Option(None, "--run-id"),
     issue: str | None = typer.Option(None, "--issue", help="Queue a forge issue OWNER/REPO#N."),
     follow_: bool = typer.Option(False, "--follow", help="Stream the run's events."),
@@ -228,7 +229,7 @@ def run(
                        err=True)
         body = {"goal": goal, "repo": str((repo or Path.cwd()).resolve()) if not (greenfield or new_repo) else None,
                 "new_repo": new_repo, "greenfield": greenfield, "graph": graph, "approve_plan": approve_plan,
-                "models": models, "suite": suite, "sandbox": sandbox, "run_id": run_id}
+                "models": models, "suite": suite, "sandbox": sandbox, "coder": coder, "run_id": run_id}
         res = api("POST", "/api/runs", json=body)
     if res.get("notice"):
         typer.echo(f"note: {res['notice']}", err=True)

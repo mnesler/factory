@@ -155,8 +155,11 @@ async def start_run(req: dict[str, Any]) -> dict[str, Any]:
             raise ServiceError(f"unknown model suite {suite!r}; choose from {', '.join(suites)}")
         # Stored as the run's overrides, so the run keeps its lineup if config changes; per-stage choices win.
         models = {**{k: v for k, v in suites[suite].items() if k in STAGES}, **models}
+    coder = req.get("coder") or cont.config.coder.engine
+    if coder != "factory" and coder not in cont.coders:
+        raise ServiceError(f"unknown coder engine {coder!r}; choose from factory, {', '.join(cont.coders)}")
     options = {
-        "approve_plan": bool(req.get("approve_plan")), "sandbox": sandbox, "suite": suite,
+        "approve_plan": bool(req.get("approve_plan")), "sandbox": sandbox, "suite": suite, "coder": coder,
         "greenfield": greenfield and not req.get("new_repo"),
         "branch": f"factory/{run_id}", "start_branch": start_branch, "acceptance_key": run_id,
         "scope": repo_scope(repo if not (greenfield and not req.get("new_repo")) else None, run_id),

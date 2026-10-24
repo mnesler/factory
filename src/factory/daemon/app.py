@@ -38,6 +38,7 @@ class RunRequest(BaseModel):
     models: dict[str, str] = {}
     suite: str | None = None
     sandbox: str | None = None
+    coder: str | None = None
     run_id: str | None = None
     issue: str | None = None
 

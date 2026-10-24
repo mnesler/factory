@@ -182,12 +182,12 @@ def repo_copier(cfg: Config, log: Callable[[str], None]) -> Any:
 
 
 def build_coders(cfg: Config, sandboxes: dict[str, Any]) -> dict[str, Any]:
-    """The off-the-shelf coding agents `[coder] engine` can select; Factory's own loop needs none."""
-    if cfg.coder.engine == "opencode":
-        from factory.adapters.coder_opencode import OpenCodeCoder
+    """The off-the-shelf coding agents a run can select (`[coder] engine`, `--coder`); our own loop needs none."""
+    from factory.adapters.coder_opencode import OpenCodeCoder
 
-        return {"opencode": OpenCodeCoder(sandboxes["container"], cfg.coder.opencode_bin)}
-    return {}
+    if "container" not in sandboxes:
+        return {}
+    return {"opencode": OpenCodeCoder(sandboxes["container"], cfg.coder.opencode_bin)}
 
 
 def build_container(cfg: Config, **overrides: Any) -> Container:

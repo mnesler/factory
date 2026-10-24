@@ -9,6 +9,7 @@ with. A crash mid-node re-runs the node from its entry snapshot.
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from typing import Any
 
 from dbos import DBOS
@@ -61,15 +62,21 @@ def tool_line(t: CoderTool) -> str:
     return f"{t.tool} {str(summary)[:120]}{' (error)' if t.error else ''}"
 
 
+def run_engine(run: dict[str, Any] | None, cfg: Any) -> str:
+    """The coder engine of a run: its own choice, else `[coder] engine`."""
+    return ((run or {}).get("options") or {}).get("coder") or cfg.coder.engine
+
+
 @DBOS.step()
 async def run_coder(run_id: str, node_id: str, params: dict[str, Any], model: str, instructions: str) -> dict[str, Any]:
     cont = c()
     cfg = cont.config
     run = jsonable(await blocking(cont.storage.runs.get, run_id))
-    coder = cont.coders[cfg.coder.engine]
+    engine = run_engine(run, cfg)
+    coder = cont.coders[engine]
     backend = sandbox_for(run).name
     if coder.needs_container and backend != "container":
-        raise RuntimeError(f"[coder] engine = {cfg.coder.engine!r} needs the container sandbox, but this run uses "
+        raise RuntimeError(f"coder engine {engine!r} needs the container sandbox, but this run uses "
                            f"{backend!r}: set [sandbox] backend = \"container\"")
     ws = cont.workspace
     entry_sha = params["entry_sha"]
@@ -101,7 +108,8 @@ async def run_coder(run_id: str, node_id: str, params: dict[str, Any], model: st
     out: dict[str, Any] = {"sha": sha, "tokens": res.tokens, "restarts": 0, "kind": "plan" if plan else "outcome",
                            "tool_lines": [tool_line(t) for t in res.tools]}
     await record_event(run_id, node_id, "coder_usage", {"engine": coder.name, "model": model, "cost": res.cost,
-                                                        "tokens": res.tokens, "error": res.error})
+                                                        "tokens": res.tokens, "error": res.error,
+                                                        "attempts": [asdict(a) for a in res.attempts]})
     if res.aborted:
         return {**out, "aborted": True, "reason": res.error or "aborted"}
     try:
