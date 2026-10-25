@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from dbos import DBOS
@@ -48,6 +49,16 @@ def _read_text(run_id: str, sha: str, path: str) -> str | None:
     return data.decode(errors="replace") if data is not None else None
 
 
+def make_writable(root: Path) -> None:
+    """Python 3.14 from Homebrew copies the venv's activate scripts read-only, so `python3 -m venv .venv` over an
+    existing venv dies with Permission denied on every Verify after the first (tsp-demo-mixed 38+1)."""
+    if not root.is_dir():
+        return
+    for path in [root, *root.rglob("*")]:
+        if not path.is_symlink():
+            path.chmod(path.stat().st_mode | 0o200)
+
+
 async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> list[CommandResult]:
     """Run every verify.toml command in the sandbox against the current working tree."""
     cont = c()
@@ -55,6 +66,7 @@ async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> li
     sandbox = sandbox_for(run)
     spec = sandbox_spec(run)
     results = []
+    await blocking(make_writable, work / ".venv")
     for cmd in cfg.commands:
         if cmd.report:
             rp = work / cmd.report
