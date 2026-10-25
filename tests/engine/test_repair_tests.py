@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from factory.engine import service
 from factory.ports.coder import CoderResult, CoderTool
 from factory.testing import make_python_repo
 from tests.engine.fake_coder import OK, FakeCoder
@@ -32,6 +33,8 @@ MAPPING = '[criteria]\nAC1 = ["tests/test_calc.py::test_add", "tests/test_calc.p
 class Defective(FakeCoder):
     """AuthorAcceptance locks a broken test; Implement says so; RepairTests fixes it (or does what `repair` says)."""
 
+    broken, fixed = BROKEN, FIXED
+
     def __init__(self, repair=None, report=True):
         super().__init__()
         self.repair = repair
@@ -41,7 +44,7 @@ class Defective(FakeCoder):
         if req.node_id == "AuthorAcceptance":
             result = await super().run(req, on_tool)
             work = req.sandbox.work_dir
-            (work / "tests/test_calc.py").write_text(BROKEN)
+            (work / "tests/test_calc.py").write_text(self.broken)
             key = next(p.stem for p in (work / ".factory/acceptance").glob("*.toml"))
             (work / ".factory/acceptance" / f"{key}.toml").write_text(MAPPING)
             return result
@@ -57,7 +60,7 @@ class Defective(FakeCoder):
             if self.repair:
                 self.repair(work)
             else:
-                (work / "tests/test_calc.py").write_text(FIXED)
+                (work / "tests/test_calc.py").write_text(self.fixed)
             tool = CoderTool("edit_file", {"filePath": "tests/test_calc.py"}, "ok", False)
             await on_tool(tool)
             return CoderResult(output={**OK, "notes": "test_bad passed `a` twice; it now passes `b`"},
@@ -153,3 +156,21 @@ async def test_a_test_that_keeps_failing_with_its_own_error_is_repaired_without_
                                         "Implement", "Verify", "RepairTests", "Implement", "Verify"]
         amended = e.events(rid, "lock_amended")[0]["payload"]
         assert "fails with an error in the test itself: TypeError" in amended["reasons"]["tests.test_calc::test_bad"]
+
+
+async def test_a_human_can_name_the_defective_test_when_the_model_will_not(tmp_home, repo):
+    """The model sees the contradiction but leaves `defective_tests` empty (tsp-demo-mixed 38+1): the no_change
+    pause answered with `defective: <test id> - <why>` has the test repaired."""
+    class Wrong(Defective):
+        broken = BROKEN.replace('add(1, **{"a": 2}) == 3', "add(1, 2) == 4")  # fails on its own assertion
+        fixed = BROKEN.replace('add(1, **{"a": 2}) == 3', "add(1, 2) == 3")
+
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": Wrong(report=False)}) as e:
+        rid = await e.start(repo=str(repo), run_id="human")
+        pause = await e.wait_pause(rid, "no_change")
+        await service.resume(rid, "steer",
+                             "defective: tests/test_calc.py::test_bad - expects add(1, 2) == 4, which contradicts the goal", pause["pause_id"])
+        res = await e.wait(rid, timeout=90)
+        assert res["status"] == "succeeded", e.describe(rid)
+        assert "RepairTests" in e.node_sequence(rid)
+        assert e.events(rid, "defective_tests_marked")
