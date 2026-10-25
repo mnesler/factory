@@ -46,3 +46,16 @@ def test_a_suspect_test_waiting_for_repair_is_not_no_progress():
     assert not suspect_test_open(state, ["t::b"])  # the suspect passes now
     assert not suspect_test_open({**state, "repaired": ["t::a[1]"]}, ["t::a[1]"])  # already tried
     assert not suspect_test_open({"ctx": {"verify.failing_ids": ["t::b"]}}, None)
+
+
+def test_a_nameless_testcase_from_a_killed_run_is_not_a_test():
+    """pytest writes an interrupted session into the report as a case with no name (tsp-demo-mixed 33+2)."""
+    from factory.domain.gate import Baseline, CommandResult, evaluate_verify, parse_junit, parse_junit_skips
+
+    xml = ('<testsuites><testsuite><testcase classname="tests.test_a" name="test_one"/>'
+           '<testcase classname="" name=""><skipped message="x"/></testcase></testsuite></testsuites>')
+    assert parse_junit(xml) == {"tests.test_a::test_one": "pass"}
+    assert parse_junit_failures(xml) == {} and parse_junit_skips(xml) == {}
+    old_baseline = Baseline(tests={"": "pass", "tests.test_a::test_one": "pass"})
+    run = CommandResult("unit", "test", 0, "", {"tests.test_a::test_one": "pass"})
+    assert evaluate_verify([run], {}, old_baseline).ok
