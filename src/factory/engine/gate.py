@@ -59,6 +59,15 @@ def make_writable(root: Path) -> None:
             path.chmod(path.stat().st_mode | 0o200)
 
 
+VENV_ON_PATH = '[ -d .venv/bin ] && export PATH="$PWD/.venv/bin:$PATH"; '
+
+
+def with_venv(cmd: Any) -> str:
+    """A check runs in the project's own virtualenv when it has one, so `ruff check .` finds the ruff that deps
+    installed (tsp-demo-mixed 38+1). The build command that creates the venv runs as written."""
+    return cmd.run if cmd.kind == "build" else VENV_ON_PATH + cmd.run
+
+
 async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> list[CommandResult]:
     """Run every verify.toml command in the sandbox against the current working tree."""
     cont = c()
@@ -75,7 +84,7 @@ async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> li
         timeout_ms = cmd.timeout_ms
         if cmd.kind == "test":
             timeout_ms = max(timeout_ms, int(parse_duration(cont.config.gate.command_timeout) * 1000))
-        res = await sandbox.exec(spec, cmd.run, timeout_ms)
+        res = await sandbox.exec(spec, with_venv(cmd), timeout_ms)
         report = skips = failures = None
         if cmd.kind == "test" and cmd.report:
             rp = work / cmd.report
