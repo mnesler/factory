@@ -220,6 +220,29 @@ async def test_baseline_red_escalates_and_continue_tolerates(tmp_home, tmp_path)
         assert (await e.wait(rid))["status"] == "succeeded"
 
 
+async def test_a_command_the_environment_cannot_run_pauses_once_and_continue_verifies_again(tmp_home, tmp_path):
+    """tsp-demo-mixed 38+1: `ruff: not found` sent unchanged code back to Implement for five rounds."""
+    fixed = tmp_path / "tool-installed"
+    repo = make_python_repo(tmp_path / "r2", {".gitignore": "build/\n", ".factory/verify.toml": verify_toml(
+        lint=f"if [ -f calc.py ] && [ ! -f {fixed} ]; then no-such-linter .; fi")})
+
+    def impl(step, m, i):
+        if step == 0:
+            return call("write_file", path="calc.py", content=IMPLEMENTATION)
+        return outcome(i)
+
+    async with Engine(tmp_home, Script(Implement=impl, AuthorAcceptance=lambda s, m, i: author(
+            i, m, s, with_verify=False))) as e:
+        rid = await e.start(repo=str(repo))
+        pause = await e.wait_pause(rid, "verify_env")
+        assert pause["node_id"] == "Verify" and "no-such-linter" in pause["summary"]
+        assert pause["actions"] == ["continue", "steer", "abort_run"]
+        fixed.touch()
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        assert (await e.wait(rid))["status"] == "succeeded"
+        assert e.node_sequence(rid).count("Implement") == 1
+
+
 async def test_stop_ends_the_running_command_and_verify_runs_no_more(tmp_home, tmp_path):
     """tsp-demo-mixed 22+1: a stop waited over ten minutes for Verify's test suite to finish on its own."""
     marker = tmp_path / "second-command-ran"

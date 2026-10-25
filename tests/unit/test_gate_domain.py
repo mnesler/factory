@@ -11,6 +11,7 @@ from factory.domain.gate import (
     canonical_test_id,
     classify_check_red,
     compute_lock,
+    environment_only,
     evaluate_verify,
     make_baseline,
     parse_acceptance,
@@ -103,6 +104,24 @@ def test_check_red_classification():
     other_compile = classify_check_red(mapping, ["AC1", "AC2"], [res("u", "test", 2, {}, "error in src/a.py")],
                                        ["tests/test_x.py"])
     assert other_compile.result == "invalid"
+
+
+def test_a_command_that_could_not_run_is_an_environment_failure():
+    mapping = {"AC1": ["t::a"]}
+    baseline = Baseline(commands={"lint": 0, "deps": 0}, tests={})
+    passing = res("u", "test", 0, {"t::a": "pass"})
+    missing_tool = evaluate_verify([res("lint", "lint", 127, None, "/bin/sh: 1: ruff: not found\n"), passing],
+                                   mapping, baseline)
+    assert [f["id"] for f in environment_only(missing_tool.failures, missing_tool.failing_ids)] == ["command:lint"]
+    read_only = evaluate_verify([res("deps", "build", 1, None, "Error: [Errno 13] Permission denied: '/w/.venv'"),
+                                 passing], mapping, baseline)
+    assert environment_only(read_only.failures, read_only.failing_ids)
+    real_lint = evaluate_verify([res("lint", "lint", 1, None, "calc.py:1:1: F401 unused import"), passing],
+                                mapping, baseline)
+    assert environment_only(real_lint.failures, real_lint.failing_ids) == []
+    also_a_test = evaluate_verify([res("lint", "lint", 127, None, "ruff: not found"),
+                                   res("u", "test", 1, {"t::a": "fail"})], mapping, baseline)
+    assert environment_only(also_a_test.failures, also_a_test.failing_ids) == []  # the code has work left
 
 
 def test_verify_evaluation_rules():
