@@ -35,4 +35,7 @@ class Sandbox(Protocol):
 
     async def exec(self, spec: SandboxSpec, command: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> ExecResult: ...
 
+    def interrupt(self, run_id: str) -> None:
+        """End the run's running commands and refuse new ones: the run is stopping."""
+
     def teardown(self, run_id: str) -> None: ...
