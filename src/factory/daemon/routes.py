@@ -362,6 +362,19 @@ async def overlays(c: Container = Depends(get_container)) -> list[dict[str, Any]
     return await asyncio.to_thread(c.storage.overlays.list)
 
 
+@router.get("/prompts")
+async def prompts(target: str | None = None, c: Container = Depends(get_container)) -> list[dict[str, Any]]:
+    from factory.domain.prompt_view import effective_prompts
+
+    rows = await asyncio.to_thread(c.storage.overlays.list, "active")
+    out = effective_prompts(rows)
+    if target is not None:
+        out = [p for p in out if p["target"] == target]
+        if not out:
+            raise HTTPException(404, f"no prompt target {target!r}")
+    return out
+
+
 @router.post("/overlays")
 async def overlay_create(req: OverlayCreate) -> dict[str, Any]:
     from factory.engine.postmortem import add_overlay

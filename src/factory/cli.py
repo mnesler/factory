@@ -441,6 +441,26 @@ def lessons_edit(lesson_id: int, text: str) -> None:
     typer.echo(f"lesson #{lesson_id} updated")
 
 
+@app.command("prompts")
+def prompts(target: str = typer.Argument(None, help="base, plan, author_acceptance, implement or review"),
+            overlays_only: bool = typer.Option(False, "--overlays", help="Show only the active overlays")) -> None:
+    """Print the effective prompt per target (the base text plus the active overlays), or a size summary."""
+    path = "/api/prompts" + (f"?target={target}" if target else "")
+    rows = api("GET", path)
+    if not target:
+        typer.echo(f"{'target':<18} {'overlays':>8} {'overlay chars':>13} {'total chars':>11} {'~tokens':>8}")
+        for p in rows:
+            typer.echo(f"{p['target']:<18} {len(p['overlays']):>8} {p['overlay_chars']:>13} {p['chars']:>11} "
+                       f"{p['approx_tokens']:>8}")
+        return
+    for p in rows:
+        if overlays_only:
+            for o in p["overlays"]:
+                typer.echo(f"#{o['id']}: {o['text']}")
+        else:
+            typer.echo(p["effective"])
+
+
 @overlays_app.callback()
 def overlays_default(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is None:
