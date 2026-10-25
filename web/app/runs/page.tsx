@@ -53,6 +53,11 @@ function RunView({ id }: { id: string }) {
       if (exit) out[exit.id] = { status: "success", visits: 1 };
     }
     if (node && ["failed", "stopped"].includes(run?.status ?? "") && out[node]?.status === "running") out[node] = { ...out[node], status: run!.status };
+    // A finished run will not visit the nodes it never reached (RepairTests, a skipped ApprovePlan). Left pending, they
+    // keep a phase whose other nodes all passed showing as "running".
+    if (["succeeded", "failed", "stopped"].includes(run?.status ?? "")) {
+      for (const n of data?.graph?.nodes ?? []) if (!out[n.id]) out[n.id] = { status: "skipped", visits: 0 };
+    }
     return out;
   }, [baseStates, run?.pause, run?.status, run?.current_node, data?.graph]);
   const [selected, setSelected] = useState<string | null>(null);
