@@ -18,7 +18,7 @@ from factory.domain import graphs as _builtin_graphs  # noqa: F401 - registers t
 from factory.domain.fidelity import PROBLEM_KEYS, History, render, resolve_fidelity, what_to_fix
 from factory.domain.gate import acceptance_path
 from factory.domain.graph import DELIVERY_TYPES, Graph, Node, get_graph
-from factory.domain.issue import Criterion, PlanOutput, criteria_differences
+from factory.domain.issue import Criterion, PlanOutput, criteria_differences, with_issue_criteria
 from factory.domain.outcome import Outcome, StageStatus
 from factory.domain.postmortem import OVERLAY_TARGETS, apply_overlays
 from factory.domain.routing import allowed_updates, check_goal_gates, next_node, retry_key
@@ -440,32 +440,19 @@ async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str
 async def execute_plan(run_id: str, graph: Graph, node: Node, state: dict[str, Any],
                        counter: PauseCounter) -> Outcome:
     human = [Criterion.model_validate(c_) for c_ in state.get("criteria") or []]
-    rejections = 0
-    extra: list[str] = []
-    while True:
-        res = await run_codergen(run_id, node, state, graph, extra)
-        if res.get("aborted"):
-            raise Stop(res.get("reason") or "aborted")
-        if res.get("kind") != "plan":  # the model misbehaved: a FAIL outcome, not a plan
-            return outcome_from(res)
-        plan = PlanOutput.model_validate(res["output"])
-        diffs = criteria_differences(plan, human) if human else []
-        if not diffs:
-            break
-        rejections += 1
-        await record_event(run_id, node.id, "plan_rejected", {"differences": diffs, "rejections": rejections})
-        extra = ["Your plan changed human-written acceptance criteria. Fix these and keep them verbatim:\n"
-                 + "\n".join(diffs)]
-        if rejections >= 2:
-            routed = await router_trip(run_id, node.id, "plan_criteria", "plan_criteria", 1, "; ".join(diffs), {},
-                                       state["scope"])
-            answer = await human_pause(run_id, node.id, "plan_criteria", counter, summary="; ".join(diffs)[:500],
-                                       signature="plan_criteria", watchdog_event_id=routed["watchdog_event_id"])
-            if answer["action"] == "abort_run":
-                raise Stop(answer.get("message") or "plan criteria")
-            rejections = 0
-            if answer.get("message"):
-                extra.append(answer["message"])
+    res = await run_codergen(run_id, node, state, graph)
+    if res.get("aborted"):
+        raise Stop(res.get("reason") or "aborted")
+    if res.get("kind") != "plan":  # the model misbehaved: a FAIL outcome, not a plan
+        return outcome_from(res)
+    plan = PlanOutput.model_validate(res["output"])
+    if human:
+        # The issue's criteria are Factory's to keep, not the model's to copy. Checking its copy and planning again
+        # paused tsp-demo-mixed 21+1: the first copy had an "AC1: " prefix, the second no criteria at all.
+        diffs = criteria_differences(plan, human)
+        plan = plan.model_copy(update={"criteria": with_issue_criteria(plan.criteria, human)})
+        if diffs:
+            await record_event(run_id, node.id, "plan_criteria_restored", {"differences": diffs})
     if state["mode"] == "forge":
         from factory.engine.forge_projection import post_plan_comment
 

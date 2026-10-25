@@ -103,18 +103,20 @@ async def test_issue_without_criteria_is_labelled_needs_spec(tmp_home):
         assert any("Acceptance criteria" in cm["body"] for cm in e.forge.comments_of(REPO, issue.number))
 
 
-async def test_plan_that_rewrites_a_human_criterion_is_rejected(tmp_home):
+async def test_a_plan_that_rewords_a_human_criterion_keeps_the_issue_text(tmp_home):
+    """tsp-demo-mixed 21+1: Plan's copies were rejected twice ("AC1: " prefix, then none at all) and the run paused.
+    The issue's criteria are now kept as written."""
     bad = forge_script(Plan=lambda s, m, i: finish(i, tasks=["t"], build="b", criteria=[
-        {"id": "AC1", "text": "add works", "source": "human"}]))
+        {"id": "AC1", "text": "AC1: add works", "source": "human"}]))
     async with forge_engine(tmp_home, bad) as e:
         issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
         rid = await wait_run(e, issue.number)
-        pause = await e.wait_pause(rid, "plan_criteria")
-        rejected = e.events(rid, "plan_rejected")
-        assert len(rejected) == 2 and "reworded" in rejected[0]["payload"]["differences"][0]
-        await service.resume(rid, "abort_run", "", pause["pause_id"])
-        assert (await e.wait(rid))["status"] == "stopped"
-        assert "factory-state/stopped" in e.forge.labels_of(REPO, issue.number)
+        assert (await e.wait(rid, timeout=120))["status"] == "succeeded", e.describe(rid)
+        [restored] = e.events(rid, "plan_criteria_restored")
+        assert "reworded" in restored["payload"]["differences"][0]
+        [plan] = [ev for ev in e.events(rid, "node_outcome") if ev["node_id"] == "Plan"]
+        assert plan["payload"]["outcome"]["context_updates"]["plan.criteria"] == [
+            {"id": "AC1", "text": "add returns the sum of two integers", "source": "human"}]
 
 
 async def test_reviewer_requests_changes_for_unmapped_criterion(tmp_home):

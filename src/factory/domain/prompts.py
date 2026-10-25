@@ -22,10 +22,9 @@ Plan the work for the goal.
 
 Explore the repository first. Then return:
 - `tasks`: an ordered task breakdown;
-- `criteria`: the acceptance criteria as observable behaviors. If the goal came from an issue, include every
-  human-written criterion verbatim, with the same ID and exactly the same text, and source "human". You may add
-  derived criteria with IDs D1, D2, ... and source "derived". Without an issue, write criteria AC1, AC2, ... with
-  source "derived";
+- `criteria`: the acceptance criteria as observable behaviors. If the goal came from an issue, its human-written
+  criteria are kept exactly as written whatever you return, so you need not copy them; add any derived criteria
+  with IDs D1, D2, ... and source "derived". Without an issue, write criteria AC1, AC2, ... with source "derived";
 - `build`: prose describing how to build, lint and test this project (or, for a new project, how it should be),
   including the test runner and how it can write a JUnit XML report.
 

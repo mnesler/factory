@@ -96,3 +96,11 @@ def criteria_differences(plan: PlanOutput, human: list[Criterion]) -> list[str]:
         elif got.source != "human":
             diffs.append(f"{h.id} must have source 'human'")
     return diffs
+
+
+def with_issue_criteria(planned: list[Criterion], human: list[Criterion]) -> list[Criterion]:
+    """The issue's criteria as written, then the plan's own: a planned criterion that reuses a human ID is dropped
+    (it is the model's copy), and any other is derived whatever source it claims."""
+    ids = {h.id for h in human}
+    derived = [cr.model_copy(update={"source": "derived"}) for cr in planned if cr.id not in ids]
+    return [h.model_copy(update={"source": "human"}) for h in human] + derived
