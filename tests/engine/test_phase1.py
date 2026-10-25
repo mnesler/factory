@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from dbos import DBOS
 from pydantic_ai.exceptions import ModelHTTPError
@@ -216,6 +218,25 @@ async def test_baseline_red_escalates_and_continue_tolerates(tmp_home, tmp_path)
         assert "lint" in pause["summary"]
         await service.resume(rid, "continue", "", pause["pause_id"])
         assert (await e.wait(rid))["status"] == "succeeded"
+
+
+async def test_stop_ends_the_running_command_and_verify_runs_no_more(tmp_home, tmp_path):
+    """tsp-demo-mixed 22+1: a stop waited over ten minutes for Verify's test suite to finish on its own."""
+    marker = tmp_path / "second-command-ran"
+    cfg = (verify_toml() + '[[commands]]\nname = "slow"\nkind = "build"\n'
+           'run = "if [ -f calc.py ]; then sleep 60; fi"\n\n'
+           f'[[commands]]\nname = "after"\nkind = "build"\nrun = "if [ -f calc.py ]; then touch {marker}; fi"\n')
+    repo = make_python_repo(tmp_path / "repo", {"README.md": "# demo\n", ".gitignore": "build/\n__pycache__/\n",
+                                                ".factory/verify.toml": cfg})
+    async with Engine(tmp_home, Script(AuthorAcceptance=lambda s, m, i: author(i, m, s, with_verify=False))) as e:
+        rid = await e.start(repo=str(repo))
+        await e.wait_for(lambda: "Verify" in e.node_sequence(rid), 60)
+        await asyncio.sleep(2)  # inside `sleep 60`
+        started = asyncio.get_running_loop().time()
+        await service.stop(rid)
+        assert (await e.wait(rid, timeout=30))["status"] == "stopped"
+        assert asyncio.get_running_loop().time() - started < 20
+        assert not marker.exists()
 
 
 async def test_implement_fail_is_never_routed_to_verify_and_asks_a_human(tmp_home, repo):

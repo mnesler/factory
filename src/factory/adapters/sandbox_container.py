@@ -7,13 +7,14 @@ proxy container that is the sandbox's only route out.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
 import subprocess
 from pathlib import Path
 
-from factory.adapters.sandbox_none import run_process
+from factory.adapters.sandbox_none import RunProcesses, run_process, stopped_result
 from factory.ports.sandbox import ExecResult, SandboxSpec
 
 
@@ -40,6 +41,7 @@ class ContainerSandbox:
         self._preferred = runtime
         self._runtime: str | None = None
         self.proxy_image = proxy_image
+        self.procs = RunProcesses()
 
     @property
     def runtime(self) -> str:
@@ -118,15 +120,24 @@ class ContainerSandbox:
         secs = max(1, (timeout_ms + 999) // 1000)
         # `timeout` signals the command's process group: SIGTERM, then SIGKILL 2 s later.
         argv = [self.runtime, "exec", "-w", "/work", name, "timeout", "-k", "2", str(secs), "sh", "-c", command]
+        if spec.run_id in self.procs.stopped:
+            return stopped_result()
         result = await run_process(argv, None, {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
-                                   timeout_ms + 10_000)
+                                   timeout_ms + 10_000, procs=self.procs, run_id=spec.run_id)
         if result.exit_code == 124 and not result.timed_out:
             result.timed_out = True
             result.output += (f"\n[Command timed out after {timeout_ms} ms and was terminated. "
                               "If it needs longer, re-run it with a larger timeout_ms (max 600000).]")
         return result
 
+    def interrupt(self, run_id: str) -> None:
+        # Ending the `exec` client leaves its command running in the container, so signal everything in it but init.
+        self.procs.interrupt(run_id)
+        with contextlib.suppress(Exception):
+            self._cli("exec", self.container_name(run_id), "kill", "-TERM", "-1", check=False)
+
     def teardown(self, run_id: str) -> None:
+        self.procs.forget(run_id)
         name = self.container_name(run_id)
         try:
             self._cli("rm", "-f", name, f"{name}-proxy", check=False)

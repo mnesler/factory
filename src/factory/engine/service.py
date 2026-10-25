@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ from factory.domain.watchdog import allowed_actions
 from factory.engine import inbox, runtime
 from factory.engine.router import run_workflow
 from factory.engine.runtime import blocking, c
+from factory.engine.steps import sandbox_for
 from factory.ports.models import CODERGEN_STAGES, STAGES
 
 
@@ -467,6 +469,9 @@ async def stop(run_id: str, reason: str = "stopped by user", request_id: str | N
         "run_id": run_id, "from_node": "human", "to_node": run.get("current_node"), "kind": "control",
         "payload": {"action": "abort_run", "message": reason},
     }, f"stop:{rid}")
+    # A stop used to wait for the running command, which can be a whole test suite, to finish on its own.
+    with contextlib.suppress(Exception):
+        sandbox_for(run).interrupt(run_id)
     pause = run.get("pause") or {}
     if pause.get("workflow_id"):
         await inbox.send(pause["workflow_id"], inbox.message("control", "abort_run",
