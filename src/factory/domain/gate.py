@@ -111,6 +111,37 @@ def parse_junit_skips(xml_text: str) -> dict[str, str]:
     return reasons
 
 
+def parse_junit_failures(xml_text: str) -> dict[str, str]:
+    """Map canonical test ID -> the failure's message and traceback, for failed tests. Raises ValueError if bad XML."""
+    details: dict[str, str] = {}
+    for case in ET.fromstring(xml_text).iter("testcase"):
+        bad = next((ch for ch in case if ch.tag.lower() in ("failure", "error")), None)
+        if bad is None:
+            continue
+        name, classname = case.get("name", ""), case.get("classname", "")
+        tid = canonical_test_id(f"{classname}::{name}" if classname else name)
+        details.setdefault(tid, f"{bad.get('message') or ''}\n{bad.text or ''}".strip()[-2000:])
+    return details
+
+
+# The location line that ends a pytest traceback names the file the exception was raised in and its type.
+_RAISED_IN = re.compile(r"^(?P<file>[\w./-]+\.py):\d+: (?P<exc>[A-Za-z]+)\s*$", re.M)
+# Errors that, raised in a test's own code, mean the test is written wrong rather than the feature missing.
+TEST_CODE_ERRORS = frozenset({"TypeError", "NameError", "UnboundLocalError"})
+
+
+def error_in_test_code(detail: str, locked_paths: Iterable[str]) -> str | None:
+    """The error line when a failure's traceback ends in a locked test file with an error that points at the test
+    itself (a call that is wrong whatever the feature does), else None."""
+    raised = list(_RAISED_IN.finditer(detail or ""))
+    if not raised or raised[-1].group("exc") not in TEST_CODE_ERRORS:
+        return None
+    if raised[-1].group("file") not in set(locked_paths):
+        return None
+    errors = [ln[1:].strip() for ln in detail.splitlines() if ln.startswith("E ")]
+    return errors[0] if errors else raised[-1].group("exc")
+
+
 @dataclass
 class CommandResult:
     name: str
@@ -119,14 +150,16 @@ class CommandResult:
     output: str = ""
     report: dict[str, str] | None = None  # None: no parseable report
     skips: dict[str, str] | None = None  # skipped test ID -> reason, from the same report
+    failures: dict[str, str] | None = None  # failed test ID -> message and traceback, from the same report
 
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind, "exit_code": self.exit_code,
-                "output": self.output, "report": self.report, "skips": self.skips}
+                "output": self.output, "report": self.report, "skips": self.skips, "failures": self.failures}
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> CommandResult:
-        return cls(d["name"], d["kind"], d["exit_code"], d.get("output", ""), d.get("report"), d.get("skips"))
+        return cls(d["name"], d["kind"], d["exit_code"], d.get("output", ""), d.get("report"), d.get("skips"),
+                   d.get("failures"))
 
 
 def collect_tests(results: Iterable[CommandResult]) -> dict[str, str]:
@@ -263,6 +296,15 @@ class CheckRedResult:
     skipped: dict[str, str] = field(default_factory=dict)  # skipped acceptance test ID -> why
 
 
+def collect_failures(results: Iterable[CommandResult]) -> dict[str, str]:
+    return {t: why for r in results if r.failures for t, why in r.failures.items()}
+
+
+def failure_detail(details: Mapping[str, str], test_id: str) -> str:
+    """A bare parametrized ID takes its first failed case's detail."""
+    return details.get(test_id) or next((d for t, d in details.items() if t.startswith(test_id + "[")), "")
+
+
 def collect_skips(results: Iterable[CommandResult]) -> dict[str, str]:
     return {t: why for r in results if r.skips for t, why in r.skips.items()}
 
@@ -362,10 +404,13 @@ def evaluate_verify(
     outputs = {r.name: r.output for r in results if r.kind == "test"}
     test_output = "\n".join(outputs.values())
     skips = collect_skips(results)
+    details = collect_failures(results)
     for tid in acceptance_ids(mapping):
         status = report_status(tests, tid) or "missing"
         if status != "pass":
             failure: dict[str, Any] = {"kind": "acceptance", "id": tid, "status": status}
+            if detail := failure_detail(details, tid):
+                failure["detail"] = detail
             if status == "skip":
                 failure["reason"] = skip_reason(skips, tid)
                 failure["note"] = SKIP_NOTE
@@ -374,7 +419,8 @@ def evaluate_verify(
     for tid, base_status in baseline.tests.items():
         status = tests.get(tid, "fail")
         if STATUS_RANK[status] < STATUS_RANK[base_status]:
-            failures.append({"kind": "regression", "id": tid, "status": status, "baseline": base_status})
+            failures.append({"kind": "regression", "id": tid, "status": status, "baseline": base_status,
+                             **({"detail": details[tid]} if tid in details else {})})
             failing.add(tid)
     if failures and test_output:
         failures.append({"kind": "output", "id": "test-output", "output": test_output})

@@ -16,7 +16,7 @@ from dbos import DBOS, PropagateOtelContext, SetWorkflowID
 
 from factory.domain import graphs as _builtin_graphs  # noqa: F401 - registers the built-in graphs
 from factory.domain.fidelity import PROBLEM_KEYS, History, render, resolve_fidelity, what_to_fix
-from factory.domain.gate import acceptance_path, canonical_test_id
+from factory.domain.gate import acceptance_path, canonical_test_id, error_in_test_code
 from factory.domain.graph import DELIVERY_TYPES, Graph, Node, get_graph
 from factory.domain.issue import Criterion, PlanOutput, criteria_differences, with_issue_criteria
 from factory.domain.outcome import Outcome, StageStatus
@@ -421,7 +421,7 @@ async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str
     entry_tree = await blocking(ws.tree_of, run_id, entry_sha)
     tries = 1
     while (not res.get("aborted") and problems and await blocking(ws.tree_of, run_id, res["sha"]) == entry_tree
-           and not reports_defective_test(state, res)):
+           and not reports_defective_test(state, res) and not suspect_test_open(state)):
         if tries == 1:
             state["steering"].append(
                 "Your last turn changed no files, so Verify and Review would see exactly the same code again. These "
@@ -537,14 +537,40 @@ def _test_matches(failing: str, claimed: str) -> bool:
     return failing == claimed or failing.startswith(claimed + "[")
 
 
+def note_suspects(state: dict[str, Any], res: dict[str, Any]) -> None:
+    """Remember locked tests whose failure is an error in the test's own code (see `error_in_test_code`), and for how
+    many Verify runs in a row. Implement gets a round to fix a bad call into its code before a test counts."""
+    lock = state.get("lock")
+    locked = set(lock["acceptance"]) | set(lock["regression"]) if lock else set()
+    seen = state.get("suspects") or {}
+    now: dict[str, dict[str, Any]] = {}
+    for f in res.get("failures") or []:
+        if f.get("kind") in ("acceptance", "regression") and (why := error_in_test_code(f.get("detail", ""), locked)):
+            now[f["id"]] = {"why": why, "seen": seen.get(f["id"], {}).get("seen", 0) + 1}
+    state["suspects"] = now
+
+
 def repair_targets(state: dict[str, Any], failing_ids: list[str]) -> dict[str, str]:
-    """Failing locked tests Implement reported as wrong, with its reason; none if repair is off or already tried."""
-    reported = state["ctx"].get(DEFECTIVE_KEY)
-    if (not state.get("lock") or c().config.gate.test_repair != "auto" or not isinstance(reported, dict)):
+    """Failing locked tests to repair, with why: those Implement reported as wrong, and those that failed with an
+    error in the test's own code in two Verify runs in a row. None if repair is off or a test was already tried."""
+    if not state.get("lock") or c().config.gate.test_repair != "auto":
         return {}
     done = set(state.get("repaired") or [])
-    claimed = {canonical_test_id(k): str(v) for k, v in reported.items()}
-    return {f: why for f in failing_ids if f not in done for k, why in claimed.items() if _test_matches(f, k)}
+    reported = state["ctx"].get(DEFECTIVE_KEY)
+    claimed = {canonical_test_id(k): str(v) for k, v in reported.items()} if isinstance(reported, dict) else {}
+    out = {f: why for f in failing_ids if f not in done for k, why in claimed.items() if _test_matches(f, k)}
+    for tid, s in (state.get("suspects") or {}).items():
+        if s["seen"] >= 2 and tid in failing_ids and tid not in done:
+            out.setdefault(tid, f"fails with an error in the test itself: {s['why']}")
+    return out
+
+
+def suspect_test_open(state: dict[str, Any]) -> bool:
+    """A failing locked test errors in its own code, so more edits by Implement cannot help it: let Verify run again
+    and, if it still fails that way, the repair takes over."""
+    failing = set(state["ctx"].get("verify.failing_ids") or [])
+    done = set(state.get("repaired") or [])
+    return any(t in failing and t not in done for t in state.get("suspects") or {})
 
 
 def reports_defective_test(state: dict[str, Any], res: dict[str, Any]) -> bool:
@@ -646,6 +672,7 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
                "verify.failing_count": len(res["failing_ids"]), "verify.tamper": res["tamper"],
                "verify.sha": res["sha"]}
     status = StageStatus.SUCCESS if res["ok"] else StageStatus.FAIL
+    note_suspects(state, res)
     updates["verify.repairable"] = not res["ok"] and bool(repair_targets(state, res["failing_ids"]))
     state["_router_trips"] = []
     if res["tamper"]:

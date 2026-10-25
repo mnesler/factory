@@ -21,6 +21,7 @@ from factory.domain.gate import (
     make_baseline,
     parse_acceptance,
     parse_junit,
+    parse_junit_failures,
     parse_junit_skips,
     parse_verify_toml,
 )
@@ -59,17 +60,17 @@ async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> li
             if rp.is_file():
                 rp.unlink()
         res = await sandbox.exec(spec, cmd.run, cmd.timeout_ms)
-        report = skips = None
+        report = skips = failures = None
         if cmd.kind == "test" and cmd.report:
             rp = work / cmd.report
             if rp.is_file():
                 try:
                     text = rp.read_text(errors="replace")
-                    report, skips = parse_junit(text), parse_junit_skips(text)
+                    report, skips, failures = parse_junit(text), parse_junit_skips(text), parse_junit_failures(text)
                 except Exception:
-                    report = skips = None
+                    report = skips = failures = None
         results.append(CommandResult(cmd.name, cmd.kind, res.exit_code, truncate_output("shell", res.output),
-                                     report, skips))
+                                     report, skips, failures))
     return results
 
 
