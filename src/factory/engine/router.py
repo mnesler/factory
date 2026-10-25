@@ -445,6 +445,12 @@ async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str
                 raise Stop(answer.get("message") or "no changes")
             if answer["action"] == "continue" or not answer.get("message"):
                 return res  # the human accepts the code as it is: on to Verify and Review
+            marked = human_defective_tests(answer["message"])
+            if marked:  # the model would not fill `defective_tests`; the human does it for it
+                res = {**res, "output": {**(res.get("output") or {}), "defective_tests": marked}}
+                if reports_defective_test(state, res):
+                    await record_event(run_id, node.id, "defective_tests_marked", {"tests": marked})
+                    return res
             state["steering"].append(answer["message"])
         tries += 1
         res = await run_codergen(run_id, node, state, graph)
@@ -578,6 +584,23 @@ def suspect_test_open(state: dict[str, Any], failing_ids: list[str] | None = Non
     failing = set(state["ctx"].get("verify.failing_ids") or [] if failing_ids is None else failing_ids)
     done = set(state.get("repaired") or [])
     return any(t in failing and t not in done for t in state.get("suspects") or {})
+
+
+def human_defective_tests(message: str) -> dict[str, str]:
+    """`defective: <test id> - <why>` lines in a steer: the human names the locked tests that are wrong.
+
+    Used when the model describes a contradiction in its notes but leaves `defective_tests` empty (tsp-demo-mixed
+    38+1, where a new locked test contradicted a merged one)."""
+    head, _, rest = message.strip().partition("\n")
+    if not head.lower().startswith("defective:"):
+        return {}
+    lines = [head.split(":", 1)[1], *rest.splitlines()]
+    marked = {}
+    for line in lines:
+        test, _, why = line.strip().partition(" - ")
+        if test.strip():
+            marked[test.strip()] = why.strip() or "marked defective by a human"
+    return marked
 
 
 def reports_defective_test(state: dict[str, Any], res: dict[str, Any]) -> bool:
