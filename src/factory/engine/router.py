@@ -304,9 +304,16 @@ async def execute_node(run_id: str, graph: Graph, node: Node, state: dict[str, A
         n = visit(state, node.id)
         aux = await queue("aux")
         prompt = f"{node.prompt}\n\nRun so far:\n{run_context(node, state, graph)}"
-        with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
-            h = await aux.enqueue_async(judge_node_workflow, run_id, node.id, n, prompt)
-        return Outcome.model_validate((await h.get_result())["output"])
+        attempt = 0
+        while True:
+            wf_id = f"{state['wf_base']}/{node.id}/{n}" + (f".{attempt}" if attempt else "")
+            with SetWorkflowID(wf_id), PropagateOtelContext():
+                h = await aux.enqueue_async(judge_node_workflow, run_id, node.id, n, prompt)
+            res = await h.get_result()
+            if "provider_error" not in res:
+                return Outcome.model_validate(res["output"])
+            await pause_for_provider(run_id, node, state, counter, res)
+            attempt += 1
     if t == "wait.human":
         visit(state, node.id)
         signal = "plan_approval" if node.id == "ApprovePlan" else "wait_human"
@@ -692,6 +699,19 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
                    failure_reason=None if res["ok"] else f"{len(res['failing_ids'])} checks failing")
 
 
+async def pause_for_provider(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter,
+                             res: dict[str, Any]) -> None:
+    """A judge or reviewer call failed at the provider (no credit, unavailable). Like a coder node, ask a human and
+    run it again on Continue; Abort ends the run. Failing the run threw away a finished gate (tsp-demo-mixed 33+1)."""
+    signal = res["signal"]
+    routed = await router_trip(run_id, node.id, signal, signal, 1, res["provider_error"][:500],
+                               {"error": res["provider_error"]}, state["scope"])
+    answer = await human_pause(run_id, node.id, signal, counter, summary=res["provider_error"][:500],
+                               signature=signal, watchdog_event_id=routed["watchdog_event_id"])
+    if answer["action"] == "abort_run":
+        raise Stop(answer.get("message") or signal)
+
+
 async def execute_review(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter) -> Outcome:
     from factory.engine.judges import review_workflow
     from factory.engine.nodes import build_review_input
@@ -711,6 +731,10 @@ async def execute_review(run_id: str, node: Node, state: dict[str, Any], counter
         with SetWorkflowID(wf_id), PropagateOtelContext():
             h = await aux.enqueue_async(review_workflow, run_id, node.id, n, review_input)
         res = await h.get_result()
+        if "provider_error" in res:
+            await pause_for_provider(run_id, node, state, counter, res)
+            attempt += 1
+            continue
         if "misbehaved" not in res:
             break
         # The reviewer misbehaved twice: ask a human rather than fail a run whose gate passed.
