@@ -222,6 +222,10 @@ class GateCfg(BaseModel):
     # test repaired by a short session on just that test, keeps the implementation, and tells you; "off" leaves the
     # test locked, as before.
     test_repair: Literal["auto", "off"] = "auto"
+    # A floor for how long a verify.toml test command may run. The file's own `timeout_ms` defaults to 10 minutes and
+    # is locked for a run; a suite that grows past it (tsp-demo-mixed 37+1, with solver and frontend tests) would
+    # leave no report, so every acceptance test counted as failing.
+    command_timeout: str = "30m"
 
 
 class NotifyCfg(BaseModel):

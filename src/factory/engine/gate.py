@@ -6,6 +6,7 @@ from typing import Any
 
 from dbos import DBOS
 
+from factory.config import parse_duration
 from factory.domain.gate import (
     VERIFY_TOML,
     Baseline,
@@ -59,7 +60,10 @@ async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> li
             rp = work / cmd.report
             if rp.is_file():
                 rp.unlink()
-        res = await sandbox.exec(spec, cmd.run, cmd.timeout_ms)
+        timeout_ms = cmd.timeout_ms
+        if cmd.kind == "test":
+            timeout_ms = max(timeout_ms, int(parse_duration(cont.config.gate.command_timeout) * 1000))
+        res = await sandbox.exec(spec, cmd.run, timeout_ms)
         report = skips = failures = None
         if cmd.kind == "test" and cmd.report:
             rp = work / cmd.report
