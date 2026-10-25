@@ -294,8 +294,13 @@ async def merge_pr_step(run_id: str, sha: str) -> dict[str, Any]:
 
 
 @DBOS.step()
-async def update_branch(run_id: str, sha: str, lock: dict[str, Any] | None, base_sha: str) -> dict[str, Any]:
-    """Merge the moved base into the run branch and rebase the lock (Section 9.11)."""
+async def update_branch(run_id: str, sha: str, lock: dict[str, Any] | None, base_sha: str,
+                        accept_lock_conflict: bool = False) -> dict[str, Any]:
+    """Merge the moved base into the run branch and rebase the lock (Section 9.11).
+
+    Locked paths changed on both sides stop the merge for a human; once they say continue the merge goes ahead, and
+    a real text conflict in those paths is resolved by Implement like any other (tsp-demo-mixed 38+1, where both
+    sides added a line to backend/pyproject.toml)."""
 
     def go() -> dict[str, Any]:
         cont = c()
@@ -308,7 +313,7 @@ async def update_branch(run_id: str, sha: str, lock: dict[str, Any] | None, base
             base_changed = set(ws.changed_paths(run_id, base_sha, new_base))
             lock_changed = set(ws.changed_paths(run_id, base_sha, lock["lock_sha"]))
             both = sorted(p for p in lock["paths"] if p in base_changed and p in lock_changed)
-            if both:
+            if both and not accept_lock_conflict:
                 return {"result": "lock_conflict", "paths": both}
         merged = ws.merge(run_id, sha, new_base, f"Merge {fr['base_branch']} into {fr['branch']}")
         result = "updated"
@@ -358,8 +363,9 @@ async def execute_merge(run_id: str, graph: Graph, node: Node, state: dict[str, 
             if msg.get("kind") == "control" or msg.get("state") == "closed":
                 raise Stop("the PR was closed without merging")
             return Outcome.success("merged by a human", **{"merge.result": "merged"})
+    accepted = False
     while True:
-        res = await update_branch(run_id, sha, state.get("lock"), state["base_sha"])
+        res = await update_branch(run_id, sha, state.get("lock"), state["base_sha"], accepted)
         if res["result"] == "lock_conflict":
             detail = "the base branch and AuthorAcceptance both changed locked paths: " + ", ".join(res["paths"])
             routed = await router_trip(run_id, node.id, "lock_conflict", "lock_conflict", 1, detail, res,
@@ -368,6 +374,7 @@ async def execute_merge(run_id: str, graph: Graph, node: Node, state: dict[str, 
                                        signature="lock_conflict", watchdog_event_id=routed["watchdog_event_id"])
             if answer["action"] == "abort_run":
                 raise Stop(answer.get("message") or "lock conflict")
+            accepted = True  # continue: merge the base in anyway
             continue
         break
     if res["result"] == "unchanged":
