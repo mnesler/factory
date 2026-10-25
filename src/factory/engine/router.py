@@ -16,7 +16,7 @@ from dbos import DBOS, PropagateOtelContext, SetWorkflowID
 
 from factory.domain import graphs as _builtin_graphs  # noqa: F401 - registers the built-in graphs
 from factory.domain.fidelity import PROBLEM_KEYS, History, render, resolve_fidelity, what_to_fix
-from factory.domain.gate import acceptance_path, canonical_test_id, error_in_test_code
+from factory.domain.gate import acceptance_path, canonical_test_id, environment_only, error_in_test_code
 from factory.domain.graph import DELIVERY_TYPES, Graph, Node, get_graph
 from factory.domain.issue import Criterion, PlanOutput, criteria_differences, with_issue_criteria
 from factory.domain.outcome import Outcome, StageStatus
@@ -696,8 +696,13 @@ async def lock_amended(run_id: str, node_id: str, tests: list[str], reasons: dic
 
 async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter) -> Outcome:
     visit(state, node.id)
-    res = await gate_steps.verify(run_id, node.id, state["sha"], state.get("lock"), state.get("baseline"),
-                                  state.get("tolerated") or [])
+    while True:
+        res = await gate_steps.verify(run_id, node.id, state["sha"], state.get("lock"), state.get("baseline"),
+                                      state.get("tolerated") or [])
+        if not (broken := environment_only(res["failures"], res["failing_ids"])):
+            break
+        if not await pause_for_environment(run_id, node, state, counter, broken):
+            break  # steered: the human says the code can fix it, so Implement gets the failure as usual
     updates = {"verify.failures": res["failures"], "verify.failing_ids": res["failing_ids"],
                "verify.failing_count": len(res["failing_ids"]), "verify.tamper": res["tamper"],
                "verify.sha": res["sha"]}
@@ -721,6 +726,28 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
     return Outcome(status=status, context_updates=updates,
                    notes=f"{len(res['failing_ids'])} failing" if not res["ok"] else "gate passed",
                    failure_reason=None if res["ok"] else f"{len(res['failing_ids'])} checks failing")
+
+
+async def pause_for_environment(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter,
+                                broken: list[dict[str, Any]]) -> bool:
+    """Verify failed only because commands could not run. Implement can't fix that by editing code, so ask a human
+    once and run Verify again on Continue, instead of sending the same code back round after round. Steer sends the
+    failure to Implement with the human's note. Returns whether to run Verify again."""
+    lines = "; ".join(f"`{f['id'].removeprefix('command:')}`: {(f.get('output') or '').strip()[-200:]}"
+                      for f in broken)
+    detail = (f"Verify could not run {lines}. That is the environment (a missing tool or a permission), not the code, "
+              "so Implement cannot fix it. Fix it and Continue to run Verify again on the same code; Steer sends it "
+              "to Implement with your note if the code can fix it; Abort ends the run.")[:900]
+    routed = await router_trip(run_id, node.id, "verify_env", "verify_env", 1, detail,
+                               {"commands": [f["id"] for f in broken]}, state["scope"])
+    answer = await human_pause(run_id, node.id, "verify_env", counter, summary=detail, signature="verify_env",
+                               watchdog_event_id=routed["watchdog_event_id"])
+    if answer["action"] == "abort_run":
+        raise Stop(answer.get("message") or "verify_env")
+    if answer["action"] == "steer" and answer.get("message"):
+        state["steering"].append(answer["message"])
+        return False
+    return True
 
 
 async def pause_for_provider(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter,

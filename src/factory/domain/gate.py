@@ -388,6 +388,24 @@ class VerifyResult:
         return len(self.failing_ids)
 
 
+# A command that could not run at all: the shell could not find or execute it, or the OS refused a file. Editing the
+# code cannot fix that (tsp-demo-mixed 38+1: `ruff: not found` and a read-only venv sent unchanged code back to
+# Implement for five rounds).
+ENVIRONMENT_EXIT_CODES = (126, 127)
+ENVIRONMENT_OUTPUT = re.compile(r"command not found|: not found\s*$|Permission denied", re.IGNORECASE | re.MULTILINE)
+
+
+def environment_failure(exit_code: int, output: str) -> bool:
+    return exit_code in ENVIRONMENT_EXIT_CODES or bool(ENVIRONMENT_OUTPUT.search(output or ""))
+
+
+def environment_only(failures: Iterable[Mapping[str, Any]], failing_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """The command failures, when every failing check is a command the environment kept from running; else []."""
+    env = {f["id"]: dict(f) for f in failures if f.get("environment")}
+    ids = list(failing_ids)
+    return [env[i] for i in ids] if ids and all(i in env for i in ids) else []
+
+
 SKIP_NOTE = ("a skipped acceptance test counts as failing: it has to run and pass. Make its skip condition false; "
              "if the environment cannot provide what it needs, report FAIL and say what is missing.")
 
@@ -404,7 +422,8 @@ def evaluate_verify(
     failing: set[str] = set()
     for r in results:
         if r.kind in ("build", "lint") and r.exit_code != 0 and r.name not in tolerated:
-            failures.append({"kind": r.kind, "id": f"command:{r.name}", "output": r.output})
+            failures.append({"kind": r.kind, "id": f"command:{r.name}", "output": r.output, "exit_code": r.exit_code,
+                             "environment": environment_failure(r.exit_code, r.output)})
             failing.add(f"command:{r.name}")
     tests = collect_tests(results)
     outputs = {r.name: r.output for r in results if r.kind == "test"}
