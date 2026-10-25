@@ -546,3 +546,24 @@ async def test_review_out_of_credit_pauses_and_continues_instead_of_failing_the_
         res = await e.wait(rid, timeout=120)
         assert res["status"] == "succeeded", e.describe(rid)
         assert calls_made["n"] == 2
+
+
+async def test_continue_on_a_lock_conflict_merges_the_base_in(tmp_home):
+    """Base and AuthorAcceptance both changed a locked path: a human decides once, and continue is not asked again
+    (tsp-demo-mixed 38+1 looped on it)."""
+    async with forge_engine(tmp_home, forge_script()) as e:
+        e.ci.set_default("running")
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        await waiting_ci(e, rid)
+        branch = e.c.storage.forge_runs.get(rid)["branch"]
+        mapping = e.forge.get_file(REPO, ".factory/acceptance/1.toml", branch)
+        e.forge.commit_to_branch(REPO, "main", {".factory/acceptance/1.toml": mapping})  # the same change, upstream
+        e.ci.finish_all("success")
+        pause = await e.wait_pause(rid, "lock_conflict", timeout=120)
+        assert ".factory/acceptance/1.toml" in pause["summary"]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        await e.wait_for(lambda: any(ev["node_id"] == "Merge" and ev["payload"]["outcome"]["context_updates"].get(
+            "merge.result") == "updated" for ev in e.events(rid, "node_outcome")), 120)
+        again = [w for w in e.c.storage.watchdog.list(rid) if w["signal"] == "lock_conflict"]
+        assert len(again) == 1, e.describe(rid)
