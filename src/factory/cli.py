@@ -205,6 +205,7 @@ def run(
     model: list[str] = typer.Option([], "--model", help="ROLE=SLUG model override (repeatable)."),
     suite: str | None = typer.Option(None, "--suite", help="Model suite, e.g. claude or open-weight; --model wins."),
     sandbox: str | None = typer.Option(None, help="Sandbox backend; `none` runs tools on this machine."),
+    coder: str | None = typer.Option(None, help="Inner-loop engine for this run: factory or opencode."),
     run_id: str | None = typer.Option(None, "--run-id"),
     issue: str | None = typer.Option(None, "--issue", help="Queue a forge issue OWNER/REPO#N."),
     follow_: bool = typer.Option(False, "--follow", help="Stream the run's events."),
@@ -228,7 +229,7 @@ def run(
                        err=True)
         body = {"goal": goal, "repo": str((repo or Path.cwd()).resolve()) if not (greenfield or new_repo) else None,
                 "new_repo": new_repo, "greenfield": greenfield, "graph": graph, "approve_plan": approve_plan,
-                "models": models, "suite": suite, "sandbox": sandbox, "run_id": run_id}
+                "models": models, "suite": suite, "sandbox": sandbox, "coder": coder, "run_id": run_id}
         res = api("POST", "/api/runs", json=body)
     if res.get("notice"):
         typer.echo(f"note: {res['notice']}", err=True)
@@ -256,7 +257,8 @@ def status(run_id: str | None = typer.Argument(None)) -> None:
             tokens = r.get("tokens") or {}
             typer.echo(f"{r['id']:<44} {r['status']:<16} {r.get('current_node') or '':<18} "
                        f"round {r.get('round', 0)}/{r.get('round_cap', 0)}  "
-                       f"tok {tokens.get('input', 0)}/{tokens.get('output', 0)}  {r['goal'][:50]}")
+                       f"tok {tokens.get('input', 0)}/{tokens.get('output', 0)}  ${r.get('cost', 0):.2f}  "
+                       f"{r['goal'][:50]}")
         pending = api("GET", "/api/upgrade-runs")
         if pending:
             typer.echo(f"\n{len(pending)} run(s) pending under an older workflow version: factory upgrade-runs")
@@ -268,6 +270,8 @@ def status(run_id: str | None = typer.Argument(None)) -> None:
     typer.echo(f"goal: {r['goal']}")
     typer.echo(f"tokens: in {tokens.get('input', 0)}  out {tokens.get('output', 0)}  "
                f"requests {tokens.get('requests', 0)}")
+    story = f"  (all attempts at the issue: ${r['story_cost']:.2f})" if "story_cost" in r else ""
+    typer.echo(f"cost: ${r.get('cost', 0):.2f}{story}")
     if r.get("error"):
         typer.echo(f"error: {r['error']}")
     for n in d["nodes"]:

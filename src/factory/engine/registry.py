@@ -8,6 +8,7 @@ from dbos import DBOS
 
 from factory.container import Container
 from factory.engine import (  # noqa: F401 - importing registers the workflows and steps
+    coder,
     codergen,
     delivery,
     forge_projection,

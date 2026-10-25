@@ -31,6 +31,22 @@ class StorageCfg(BaseModel):
     url: str | None = None
 
 
+class CoderCfg(BaseModel):
+    """The agent that runs codergen nodes: Factory's own loop, or an off-the-shelf one inside the sandbox."""
+
+    engine: Literal["factory", "opencode"] = "factory"
+    opencode_bin: str = ""  # path to the opencode binary on the host; empty looks it up on PATH and in ~/.opencode/bin
+    timeout: str = "60m"  # wall-clock limit for one node
+    max_response_tokens: int = 200_000  # a single response past this is a runaway (see CoderRequest)
+    # Per-model prices in USD per million tokens (input, output, cache_read, cache_write), by undated slug; these
+    # add to DEFAULT_PRICES.
+    prices: dict[str, dict[str, float]] = Field(default_factory=dict)
+
+    def price_of(self, slug: str) -> dict[str, float] | None:
+        key = _DATE_PIN.sub("", slug)
+        return {**DEFAULT_PRICES, **self.prices}.get(key)
+
+
 class DaemonCfg(BaseModel):
     port: int = 8765
     concurrency: int = 2
@@ -78,6 +94,14 @@ DEFAULT_SUITES: dict[str, dict[str, str]] = {
         "tier1": "anthropic/claude-haiku-5.5-20261007", "tier2": "deepseek/deepseek-v4.1-flash-20260910",
         "triage": "anthropic/claude-haiku-5.5-20261007", "postmortem": "deepseek/deepseek-v4.1-flash-20260910",
     },
+}
+
+# USD per million tokens, by undated model slug: input, output, cache_read, cache_write. Used to price OpenCode runs,
+# whose agent computes cost itself and has no price for Factory's dated slugs. The Anthropic cache rates are 0.1x
+# (read) and 1.25x (write) of input. A model missing here is priced at 0; `[coder.prices]` adds or replaces one.
+DEFAULT_PRICES: dict[str, dict[str, float]] = {
+    "anthropic/claude-sonnet-5.5": {"input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write": 2.5},
+    "anthropic/claude-haiku-5.5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
 }
 
 # Hosts OpenRouter must not use: "Provider" for every model, "model@Provider" for one (slug without its date pin).
@@ -193,6 +217,13 @@ class RoundsCfg(BaseModel):
     complex: int = 8
 
 
+class GateCfg(BaseModel):
+    # What happens when Implement reports a locked test as defective and Verify confirms it fails: "auto" has the
+    # test repaired by a short session on just that test, keeps the implementation, and tells you; "off" leaves the
+    # test locked, as before.
+    test_repair: Literal["auto", "off"] = "auto"
+
+
 class NotifyCfg(BaseModel):
     backend: str = ""  # "recording" for tests; otherwise composite of the flags below
     desktop: bool = True
@@ -288,11 +319,13 @@ class Config(BaseModel):
     storage: StorageCfg = Field(default_factory=StorageCfg)
     daemon: DaemonCfg = Field(default_factory=DaemonCfg)
     sandbox: SandboxCfg = Field(default_factory=SandboxCfg)
+    coder: CoderCfg = Field(default_factory=CoderCfg)
     models: ModelsCfg = Field(default_factory=ModelsCfg)
     judges: JudgesCfg = Field(default_factory=JudgesCfg)
     watchdog: WatchdogCfg = Field(default_factory=WatchdogCfg)
     calibration: CalibrationCfg = Field(default_factory=CalibrationCfg)
     rounds: RoundsCfg = Field(default_factory=RoundsCfg)
+    gate: GateCfg = Field(default_factory=GateCfg)
     notify: NotifyCfg = Field(default_factory=NotifyCfg)
     repos: ReposCfg = Field(default_factory=ReposCfg)
     forge: ForgeCfg = Field(default_factory=ForgeCfg)

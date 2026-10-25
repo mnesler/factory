@@ -16,7 +16,7 @@ from dbos import DBOS, PropagateOtelContext, SetWorkflowID
 
 from factory.domain import graphs as _builtin_graphs  # noqa: F401 - registers the built-in graphs
 from factory.domain.fidelity import PROBLEM_KEYS, History, render, resolve_fidelity, what_to_fix
-from factory.domain.gate import acceptance_path
+from factory.domain.gate import acceptance_path, canonical_test_id
 from factory.domain.graph import DELIVERY_TYPES, Graph, Node, get_graph
 from factory.domain.issue import Criterion, PlanOutput, criteria_differences, with_issue_criteria
 from factory.domain.outcome import Outcome, StageStatus
@@ -24,6 +24,7 @@ from factory.domain.postmortem import OVERLAY_TARGETS, apply_overlays
 from factory.domain.routing import allowed_updates, check_goal_gates, next_node, retry_key
 from factory.domain.watchdog import Trip, detect_no_progress, detect_review_repeat, findings_signature
 from factory.engine import gate as gate_steps
+from factory.engine.coder import coder_workflow
 from factory.engine.codergen import codergen_workflow, outcome_from
 from factory.engine.runtime import blocking, c, queue
 from factory.engine.steps import (
@@ -84,7 +85,7 @@ def initial_state(run: dict[str, Any], base_sha: str) -> dict[str, Any]:
         "acceptance_key": opts.get("acceptance_key") or run["id"], "issue": opts.get("issue"),
         "model_overrides": run.get("models") or {}, "incoming_fidelity": None,
         "tokens": {"input": 0, "output": 0, "requests": 0}, "ci": {}, "delivery": {},
-        "overlays": opts.get("overlays") or [],
+        "overlays": opts.get("overlays") or [], "coder": opts.get("coder"),
     }
 
 
@@ -181,7 +182,8 @@ async def run_codergen(run_id: str, node: Node, state: dict[str, Any], graph: Gr
     }
     work = await queue("work")
     with SetWorkflowID(f"{state['wf_base']}/{node.id}/{n}"), PropagateOtelContext():
-        handle = await work.enqueue_async(codergen_workflow, run_id, node.id, n, params)
+        engine = coder_workflow if (state.get("coder") or c().config.coder.engine) != "factory" else codergen_workflow
+        handle = await work.enqueue_async(engine, run_id, node.id, n, params)
     res = await handle.get_result()
     state["sha"] = res["sha"]
     for k, v in (res.get("tokens") or {}).items():
@@ -292,6 +294,8 @@ async def execute_node(run_id: str, graph: Graph, node: Node, state: dict[str, A
         return await execute_verify(run_id, node, state, counter)
     if t == "check_red":
         return await execute_check_red(run_id, graph, node, state, counter)
+    if t == "repair_tests":
+        return await execute_repair_tests(run_id, graph, node, state, counter)
     if t == "review":
         return await execute_review(run_id, node, state, counter)
     if t == "judge":
@@ -386,6 +390,8 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
         outcome = outcome_from(res)
     if node.role == "author_acceptance" and outcome.status.succeeded:
         state["lock"] = await gate_steps.record_lock(run_id, state["base_sha"], state["sha"], state["acceptance_key"])
+    if node.role == "implement" and outcome.defective_tests:
+        state["ctx"][DEFECTIVE_KEY] = dict(outcome.defective_tests)
     return outcome
 
 
@@ -414,7 +420,8 @@ async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str
     ws = c().workspace
     entry_tree = await blocking(ws.tree_of, run_id, entry_sha)
     tries = 1
-    while not res.get("aborted") and problems and await blocking(ws.tree_of, run_id, res["sha"]) == entry_tree:
+    while (not res.get("aborted") and problems and await blocking(ws.tree_of, run_id, res["sha"]) == entry_tree
+           and not reports_defective_test(state, res)):
         if tries == 1:
             state["steering"].append(
                 "Your last turn changed no files, so Verify and Review would see exactly the same code again. These "
@@ -523,6 +530,114 @@ async def execute_check_red(run_id: str, graph: Graph, node: Node, state: dict[s
     return Outcome(status=StageStatus.SUCCESS, context_updates=updates, notes=f"checkred {res['result']}")
 
 
+DEFECTIVE_KEY = "agent.Implement.defective_tests"
+
+
+def _test_matches(failing: str, claimed: str) -> bool:
+    return failing == claimed or failing.startswith(claimed + "[")
+
+
+def repair_targets(state: dict[str, Any], failing_ids: list[str]) -> dict[str, str]:
+    """Failing locked tests Implement reported as wrong, with its reason; none if repair is off or already tried."""
+    reported = state["ctx"].get(DEFECTIVE_KEY)
+    if (not state.get("lock") or c().config.gate.test_repair != "auto" or not isinstance(reported, dict)):
+        return {}
+    done = set(state.get("repaired") or [])
+    claimed = {canonical_test_id(k): str(v) for k, v in reported.items()}
+    return {f: why for f in failing_ids if f not in done for k, why in claimed.items() if _test_matches(f, k)}
+
+
+def reports_defective_test(state: dict[str, Any], res: dict[str, Any]) -> bool:
+    """Implement left the code alone because a failing locked test is wrong, and said which: that is an answer."""
+    reported = (res.get("output") or {}).get("defective_tests")
+    if not isinstance(reported, dict) or not state.get("lock") or c().config.gate.test_repair != "auto":
+        return False
+    claimed = [canonical_test_id(k) for k in reported]
+    return any(_test_matches(f, k) for f in state["ctx"].get("verify.failing_ids") or [] for k in claimed)
+
+
+async def execute_repair_tests(run_id: str, graph: Graph, node: Node, state: dict[str, Any],
+                               counter: PauseCounter) -> Outcome:
+    """Repair the locked tests Implement reported as wrong, keep its work, and tell the user what changed.
+
+    The repair runs on the locked commit (no implementation), may touch only locked files, and its result is accepted
+    only if CheckRed still finds the acceptance tests red there. Any problem asks a human and leaves the lock as it
+    was; each test is tried once."""
+    ctx = state["ctx"]
+    visit(state, node.id)
+    impl_sha, old_lock = state["sha"], state["lock"]
+    targets = repair_targets(state, ctx.get("verify.failing_ids") or [])
+    state.setdefault("repaired", []).extend(targets)  # one attempt per test, whatever happens
+    if not targets:
+        return Outcome.success("no defective locked test to repair")
+    listing = "\n".join(f"- {t}: {why}" for t, why in targets.items())
+    state["steering"].append(f"Defective locked tests reported by the implementer:\n{listing}")
+    state["sha"] = old_lock["lock_sha"]
+    try:
+        res = await run_codergen(run_id, node, state, graph)
+    finally:
+        state["sha"] = impl_sha
+    if res.get("aborted"):
+        raise Stop(res.get("reason") or "aborted")
+    ws = c().workspace
+    repaired_sha = res["sha"]
+    changed = await blocking(ws.changed_paths, run_id, old_lock["lock_sha"], repaired_sha)
+    locked = set(old_lock["acceptance"]) | set(old_lock["regression"])
+    problem = ""
+    if not changed:
+        problem = "the repair session changed no file"
+    elif outside := sorted(set(changed) - locked):
+        problem = "the repair session changed files that are not locked tests: " + ", ".join(outside)
+    new_lock = None
+    if not problem:
+        new_lock = await gate_steps.record_lock(run_id, state["base_sha"], repaired_sha, state["acceptance_key"])
+        criteria = ([c_["id"] for c_ in ctx.get("plan.criteria", [])]
+                    or [c_["id"] for c_ in state.get("criteria") or []])
+        red = await gate_steps.check_red(run_id, state["base_sha"], new_lock, criteria)
+        if red["result"] != "red":
+            problem = f"after the repair the acceptance tests are {red['result']}, not red: " + "; ".join(
+                str(x) for x in (red.get("invalid") or red.get("passing") or [])[:5])
+    if problem:
+        detail = (f"Repairing the locked tests {', '.join(targets)} failed: {problem}. Continue leaves the lock as it "
+                  "was and sends Implement back; Steer does the same with your message.")[:500]
+        routed = await router_trip(run_id, node.id, "test_repair", "test_repair", 1, detail,
+                                   {"tests": list(targets)}, state["scope"])
+        answer = await human_pause(run_id, node.id, "test_repair", counter, summary=detail, signature="test_repair",
+                                   watchdog_event_id=routed["watchdog_event_id"])
+        if answer["action"] == "abort_run":
+            raise Stop(answer.get("message") or "test repair failed")
+        if answer.get("message"):
+            state["steering"].append(answer["message"])
+        return Outcome.success("test repair declined")
+    amended = await gate_steps.amend_lock(run_id, impl_sha, old_lock, new_lock)
+    state["sha"], state["lock"] = amended["sha"], new_lock
+    for key in PROBLEM_KEYS:
+        ctx.pop(key, None)
+    ctx.pop(DEFECTIVE_KEY, None)
+    state["verify_counts"] = []
+    await lock_amended(run_id, node.id, list(targets), targets, amended["diff"], res.get("output"))
+    return Outcome.success(f"repaired {len(targets)} locked test(s)")
+
+
+async def lock_amended(run_id: str, node_id: str, tests: list[str], reasons: dict[str, str], diff: str,
+                       output: Any) -> None:
+    """Record the repair and tell the user: an event, a notification, and a comment on the issue."""
+    from factory.ports.notifier import Notification
+
+    cont = c()
+    notes = (output or {}).get("notes", "") if isinstance(output, dict) else ""
+    payload = {"tests": tests, "reasons": reasons, "notes": notes[:2000], "diff": diff[:20000]}
+    await blocking(cont.storage.events.append, run_id, node_id, "lock_amended", payload, step_key())
+    title = f"Locked tests repaired in {run_id}"
+    body = (f"Implement reported {len(tests)} locked test(s) as wrong and they were repaired; its work was kept.\n"
+            + "\n".join(f"- {t}: {reasons.get(t, '')}" for t in tests) + (f"\n\n{notes[:1000]}" if notes else ""))
+    await blocking(cont.notifier.notify, Notification(kind="info", run_id=run_id, title=title, body=body,
+                                                      url=cont.config.run_url(run_id), signal="test_repair"))
+    from factory.engine.forge_projection import post_lock_amended_comment
+
+    await post_lock_amended_comment(run_id, body, diff)
+
+
 async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter: PauseCounter) -> Outcome:
     visit(state, node.id)
     res = await gate_steps.verify(run_id, node.id, state["sha"], state.get("lock"), state.get("baseline"),
@@ -531,6 +646,7 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
                "verify.failing_count": len(res["failing_ids"]), "verify.tamper": res["tamper"],
                "verify.sha": res["sha"]}
     status = StageStatus.SUCCESS if res["ok"] else StageStatus.FAIL
+    updates["verify.repairable"] = not res["ok"] and bool(repair_targets(state, res["failing_ids"]))
     state["_router_trips"] = []
     if res["tamper"]:
         trip = Trip("gate_tamper", "tamper:" + ",".join(sorted(res["tamper"])), detail="locked paths modified: "

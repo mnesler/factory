@@ -19,6 +19,13 @@ DEPENDENCY_MANIFESTS = [
     "pnpm-lock.yaml", "yarn.lock", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "pom.xml",
     "build.gradle", "build.gradle.kts",
 ]
+# Generated files changed in the run: listed for Review, not diffed. In tsp-demo-mixed 22+2 package-lock.json filled the
+# whole diff budget both times, so Review never saw the source it was asked to judge.
+GENERATED_FILES = [
+    "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/uv.lock",
+    "**/poetry.lock", "**/Pipfile.lock", "**/Cargo.lock", "**/Gemfile.lock", "**/go.sum", "**/composer.lock",
+    "**/*.min.js", "**/*.min.css", "**/*.map", "**/dist/**", "**/node_modules/**", "**/*junit*.xml",
+]
 REVIEW_DIFF_LIMIT = 120_000
 LOCKED_TESTS_LIMIT = 60_000
 
@@ -47,7 +54,9 @@ async def build_review_input(run_id: str, base_sha: str, sha: str, lock: dict[st
     ws = cont.workspace
     run = await blocking(cont.storage.runs.get, run_id)
     locked = (lock or {}).get("paths", [])
-    diff = await blocking(ws.diff, run_id, base_sha, sha, locked)
+    changed = await blocking(ws.changed_paths, run_id, base_sha, sha)
+    generated = sorted(p for p in changed if p not in locked and matches_any(p, GENERATED_FILES))
+    diff = await blocking(ws.diff, run_id, base_sha, sha, locked + generated)
     if len(diff) > REVIEW_DIFF_LIMIT:
         diff = diff[:REVIEW_DIFF_LIMIT] + "\n[diff truncated]"
     mapping_text = ""
@@ -74,7 +83,6 @@ async def build_review_input(run_id: str, base_sha: str, sha: str, lock: dict[st
             text = data.decode(errors="replace")[:budget]
             budget -= len(text)
             locked_tests.append(f"## {path}\n```\n{text}\n```" + ("\n[truncated]" if budget <= 0 else ""))
-    changed = await blocking(ws.changed_paths, run_id, base_sha, sha)
     manifests = [p for p in changed if matches_any(p, DEPENDENCY_MANIFESTS)]
     unmapped = sorted(cr["id"] for cr in criteria if not mapping.get(cr["id"])) if lock else []
     opts = (run or {}).get("options") or {}
@@ -92,6 +100,8 @@ async def build_review_input(run_id: str, base_sha: str, sha: str, lock: dict[st
         "# Changed regression tests (edited by AuthorAcceptance, intended behavior changes)\n"
         + ("\n".join(f"- {p}" for p in changed_regression) or "none"),
         "# Changed dependency manifests\n" + ("\n".join(f"- {p}" for p in manifests) or "none"),
-        f"# Diff from the run's base to {sha[:12]} (locked files excluded)\n```diff\n{diff}\n```",
+        "# Changed generated files (lockfiles, build output, reports; not in the diff)\n"
+        + ("\n".join(f"- {p}" for p in generated) or "none"),
+        f"# Diff from the run's base to {sha[:12]} (locked and generated files excluded)\n```diff\n{diff}\n```",
     ]
     return {"prompt": "\n\n".join(p for p in parts if p), "sha": sha, "unmapped_criteria": unmapped}

@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from factory.domain.truncation import OUTPUT_DIR
 from factory.ports.workspace import MergeResult, RunPaths
 
 GIT_ENV = {
@@ -142,7 +143,7 @@ class GitWorkspace:
             if not status.strip():
                 return
         self._snap(run_id, ["reset", "-q", "--hard", sha])
-        args = ["clean", "-q", "-f", "-d", "-x", "-e", ".git"]
+        args = ["clean", "-q", "-f", "-d", "-x", "-e", ".git", "-e", OUTPUT_DIR]
         for ex in clean_exclude:
             args += ["-e", ex]
         self._snap(run_id, args)
@@ -150,7 +151,16 @@ class GitWorkspace:
     def snapshot(self, run_id: str, base_sha: str, message: str) -> str:
         return self.commit_worktree(run_id, base_sha, message, move_head=True)
 
+    def _ignore_output_dir(self, run_id: str) -> None:
+        exclude = self.paths(run_id).snap / "info" / "exclude"
+        line = OUTPUT_DIR + "/"
+        if not exclude.exists() or line not in exclude.read_text().splitlines():
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            with open(exclude, "a") as f:
+                f.write(line + "\n")
+
     def commit_worktree(self, run_id: str, parent: str, message: str, move_head: bool = True) -> str:
+        self._ignore_output_dir(run_id)
         self._snap(run_id, ["add", "-A"])
         tree = self._out(run_id, ["write-tree"])
         if tree == self.tree_of(run_id, parent):

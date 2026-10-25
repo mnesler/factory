@@ -211,6 +211,32 @@ async def test_the_reviewer_sees_the_locked_tests_it_is_asked_to_judge(tmp_home)
         assert "never a blocking finding" in prompts[0]
 
 
+async def test_a_lockfile_does_not_crowd_the_source_out_of_the_review_diff(tmp_home):
+    """tsp-demo-mixed 22+2: package-lock.json filled the diff budget, and Review never saw frontend/src."""
+    prompts = []
+
+    def review(m, i):
+        prompts.append("\n".join(str(getattr(p, "content", "")) for msg in m for p in msg.parts))
+        return finish(i, decision="approve", findings=[], rationale="ok")
+
+    lock = "{\n" + "".join(f'  "pkg-{n}": "1.0.{n}",\n' for n in range(20_000)) + "}\n"
+
+    def impl(st, m, i):
+        if st == 0:
+            return calls(("write_file", {"path": "frontend/package-lock.json", "content": lock}),
+                         ("write_file", {"path": "calc.py", "content": IMPLEMENTATION}))
+        return outcome(i)
+
+    script = forge_script(Implement=impl)
+    script.review = review
+    async with forge_engine(tmp_home, script) as e:
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        assert (await e.wait(rid, timeout=120))["status"] == "succeeded", e.describe(rid)
+        assert "+def add(a, b):" in prompts[0] and "[diff truncated]" not in prompts[0]
+        assert "pkg-1" not in prompts[0] and "- frontend/package-lock.json" in prompts[0]
+
+
 async def test_review_cut_off_at_the_output_limit_is_retried_then_pauses(tmp_home):
     """tsp-demo-mixed 4+1: every review response ran to the output limit and the run failed after a green Verify."""
     from pydantic_ai.messages import ModelResponse, TextPart

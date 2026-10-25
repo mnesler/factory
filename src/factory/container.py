@@ -11,6 +11,7 @@ from typing import Any
 
 from factory.config import Config
 from factory.ports.ci import CI
+from factory.ports.coder import Coder
 from factory.ports.eventbus import EventBus
 from factory.ports.forge import Forge
 from factory.ports.models import ModelFactory
@@ -33,6 +34,7 @@ class Container:
     forge: Forge | None = None
     ci: CI | None = None
     observability: Observability | None = None
+    coders: dict[str, Coder] = field(default_factory=dict)
     extras: dict[str, Any] = field(default_factory=dict)
 
     def sandbox(self, name: str | None = None) -> Sandbox:
