@@ -7,10 +7,11 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from dbos import DBOS
+from dbos._error import DBOSMaxStepRetriesExceeded
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.durable_exec.dbos import DBOSDurability
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
 from factory.domain.calibration import LabelledVerdict, auto_allowed, thresholds_from_config
 from factory.domain.outcome import Outcome
@@ -296,6 +297,16 @@ def label_inconclusive(run_id: str) -> None:
 
 # ---------------------------------------------------------------- Review (Section 9.8)
 
+# What a model call raises when the provider refuses or fails it (402 out of credit, 5xx, 429 past the retries).
+PROVIDER_ERRORS = (ModelHTTPError, ModelAPIError, DBOSMaxStepRetriesExceeded)
+
+
+def provider_failure(exc: BaseException) -> dict[str, Any]:
+    """A result the router turns into a pause (provider_credit / provider_unavailable) instead of a failed run."""
+    from factory.engine.codergen import _provider_signal
+
+    return {"provider_error": str(exc)[:2000], "signal": _provider_signal(exc)}
+
 
 @DBOS.step()
 async def record_review(run_id: str, sha: str, verdict: dict[str, Any], model_used: str) -> None:
@@ -321,13 +332,16 @@ async def review_workflow(run_id: str, node_id: str, visit: int, review_input: d
 
     _overrides.set(review_input.get("model_overrides") or {})
     try:
-        result = await REVIEW_AGENT.run(review_input["prompt"])
-    except UnexpectedModelBehavior as exc:
-        await record_event(run_id, node_id, "model_output_retry", {"error": str(exc)[:2000]})
         try:
-            result = await REVIEW_AGENT.run(f"{review_input['prompt']}\n\n{REVIEW_REMINDER}")
-        except UnexpectedModelBehavior as again:
-            return {"misbehaved": str(again), "sha": review_input["sha"], "prompt": review_input["prompt"]}
+            result = await REVIEW_AGENT.run(review_input["prompt"])
+        except UnexpectedModelBehavior as exc:
+            await record_event(run_id, node_id, "model_output_retry", {"error": str(exc)[:2000]})
+            try:
+                result = await REVIEW_AGENT.run(f"{review_input['prompt']}\n\n{REVIEW_REMINDER}")
+            except UnexpectedModelBehavior as again:
+                return {"misbehaved": str(again), "sha": review_input["sha"], "prompt": review_input["prompt"]}
+    except PROVIDER_ERRORS as exc:
+        return provider_failure(exc)
     verdict = result.output.model_dump()
     unmapped = review_input.get("unmapped_criteria") or []
     if unmapped:
@@ -341,7 +355,10 @@ async def review_workflow(run_id: str, node_id: str, visit: int, review_input: d
 
 @DBOS.workflow()
 async def judge_node_workflow(run_id: str, node_id: str, visit: int, prompt: str) -> dict[str, Any]:
-    result = await JUDGE_NODE_AGENT.run(prompt)
+    try:
+        result = await JUDGE_NODE_AGENT.run(prompt)
+    except PROVIDER_ERRORS as exc:
+        return provider_failure(exc)
     return {"output": result.output.model_dump(mode="json")}
 
 

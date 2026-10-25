@@ -520,3 +520,29 @@ async def test_ci_failure_after_the_base_moved_merges_the_base_first(tmp_home):
         assert outcomes[1][0] == "Merge" and outcomes[1][1]["merge.result"] == "conflict"
         assert seen == [True]
         assert e.forge.get_pr(REPO, e.c.storage.forge_runs.get(rid)["pr_number"]).merged
+
+
+async def test_review_out_of_credit_pauses_and_continues_instead_of_failing_the_run(tmp_home):
+    """A 402 during Review used to end the run as failed after its gate had passed (tsp-demo-mixed 33+1)."""
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    calls_made = {"n": 0}
+
+    def review(m, i):
+        calls_made["n"] += 1
+        if calls_made["n"] == 1:
+            raise ModelHTTPError(status_code=402, model_name="m", body="no credit")
+        return finish(i, decision="approve", findings=[], rationale="ok")
+
+    script = forge_script()
+    script.review = review
+    async with forge_engine(tmp_home, script) as e:
+        issue = e.forge.add_issue(REPO, "Add", ISSUE_BODY, ["factory/ready"])
+        rid = await wait_run(e, issue.number)
+        pause = await e.wait_pause(rid, "provider_credit")
+        assert pause["node_id"] == "Review" and "no credit" in pause["summary"]
+        assert pause["actions"] == ["continue", "abort_run"]
+        await service.resume(rid, "continue", "", pause["pause_id"])
+        res = await e.wait(rid, timeout=120)
+        assert res["status"] == "succeeded", e.describe(rid)
+        assert calls_made["n"] == 2
