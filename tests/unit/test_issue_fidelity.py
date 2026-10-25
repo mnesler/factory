@@ -1,5 +1,5 @@
 from factory.domain.fidelity import History, render, resolve_fidelity, what_to_fix
-from factory.domain.issue import Criterion, PlanOutput, criteria_differences, parse_issue
+from factory.domain.issue import Criterion, PlanOutput, criteria_differences, parse_issue, with_issue_criteria
 
 BODY = """## Goal
 Solve TSP.
@@ -81,3 +81,9 @@ def test_what_to_fix_lists_every_open_problem_in_full():
     assert "- calc.py:3: no docstring" in text and "naming" not in text
     assert "boom: missing module" in text and "- calc.py" in text
     assert what_to_fix({"verify.failing_ids": [], "review.decision": "approve", "ci.result": "success"}) == ""
+
+
+def test_the_issue_criteria_replace_the_plans_copies():
+    human = [Criterion(id="AC1", text="add works"), Criterion(id="AC2", text="sub works")]
+    planned = [Criterion(id="AC1", text="AC1: add works"), Criterion(id="D1", text="fast", source="human")]
+    assert with_issue_criteria(planned, human) == [*human, Criterion(id="D1", text="fast", source="derived")]
