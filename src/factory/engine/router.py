@@ -565,10 +565,10 @@ def repair_targets(state: dict[str, Any], failing_ids: list[str]) -> dict[str, s
     return out
 
 
-def suspect_test_open(state: dict[str, Any]) -> bool:
+def suspect_test_open(state: dict[str, Any], failing_ids: list[str] | None = None) -> bool:
     """A failing locked test errors in its own code, so more edits by Implement cannot help it: let Verify run again
     and, if it still fails that way, the repair takes over."""
-    failing = set(state["ctx"].get("verify.failing_ids") or [])
+    failing = set(state["ctx"].get("verify.failing_ids") or [] if failing_ids is None else failing_ids)
     done = set(state.get("repaired") or [])
     return any(t in failing and t not in done for t in state.get("suspects") or {})
 
@@ -683,7 +683,8 @@ async def execute_verify(run_id: str, node: Node, state: dict[str, Any], counter
     if not res["ok"]:
         state["verify_counts"].append(len(res["failing_ids"]))
         np = detect_no_progress(state["verify_counts"], res["failing_ids"], watchdog_settings())
-        if np:
+        # The same failures repeating is expected while a suspect test waits for its repair.
+        if np and not suspect_test_open(state, res["failing_ids"]):
             state["_router_trips"].append((np, {"verify_counts": state["verify_counts"][-5:]}))
     else:
         state["verify_counts"] = []

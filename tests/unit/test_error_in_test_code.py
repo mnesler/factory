@@ -36,3 +36,13 @@ def test_junit_failure_details_are_keyed_by_canonical_test_id():
     got = parse_junit_failures(XML)
     assert set(got) == {"tests.test_simulations_api::test_d4[dataset_id-12]", "tests.test_other::test_err"}
     assert got["tests.test_simulations_api::test_d4[dataset_id-12]"].endswith("381: TypeError")
+
+
+def test_a_suspect_test_waiting_for_repair_is_not_no_progress():
+    from factory.engine.router import suspect_test_open
+
+    state = {"ctx": {}, "suspects": {"t::a[1]": {"why": "TypeError: x", "seen": 1}}, "repaired": []}
+    assert suspect_test_open(state, ["t::a[1]", "t::b"])
+    assert not suspect_test_open(state, ["t::b"])  # the suspect passes now
+    assert not suspect_test_open({**state, "repaired": ["t::a[1]"]}, ["t::a[1]"])  # already tried
+    assert not suspect_test_open({"ctx": {"verify.failing_ids": ["t::b"]}}, None)
