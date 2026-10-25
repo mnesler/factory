@@ -84,6 +84,8 @@ def parse_junit(xml_text: str) -> dict[str, str]:
     for case in root.iter("testcase"):
         name = case.get("name", "")
         classname = case.get("classname", "")
+        if not name and not classname:
+            continue  # pytest records an interrupted session (a killed run) as a nameless case: not a test
         tid = canonical_test_id(f"{classname}::{name}" if classname else name)
         status = "pass"
         for child in case:
@@ -106,6 +108,8 @@ def parse_junit_skips(xml_text: str) -> dict[str, str]:
         if skipped is None:
             continue
         name, classname = case.get("name", ""), case.get("classname", "")
+        if not name and not classname:
+            continue
         tid = canonical_test_id(f"{classname}::{name}" if classname else name)
         reasons[tid] = (skipped.get("message") or skipped.text or "").strip()[:500]
     return reasons
@@ -119,6 +123,8 @@ def parse_junit_failures(xml_text: str) -> dict[str, str]:
         if bad is None:
             continue
         name, classname = case.get("name", ""), case.get("classname", "")
+        if not name and not classname:
+            continue
         tid = canonical_test_id(f"{classname}::{name}" if classname else name)
         details.setdefault(tid, f"{bad.get('message') or ''}\n{bad.text or ''}".strip()[-2000:])
     return details
@@ -417,6 +423,8 @@ def evaluate_verify(
             failures.append(failure)
             failing.add(tid)
     for tid, base_status in baseline.tests.items():
+        if not tid:
+            continue  # a baseline recorded before nameless cases were ignored
         status = tests.get(tid, "fail")
         if STATUS_RANK[status] < STATUS_RANK[base_status]:
             failures.append({"kind": "regression", "id": tid, "status": status, "baseline": base_status,
