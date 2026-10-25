@@ -81,7 +81,7 @@ verification, so change the implementation, never the tests. You may add your ow
 If you were sent back by a failed verification, review, CI run or merge, fix exactly what it reports.
 If a locked test cannot pass because the test itself is wrong (it raises an error of its own before it reaches your
 code, contradicts the goal, or checks something no implementation could satisfy), do not work around it. Report it in
-your context updates as `agent.Implement.defective_tests`: an object mapping each test ID to why it is wrong. Factory
+`defective_tests`: an object mapping each test ID to why it is wrong. Factory
 then has the tests repaired and keeps your work. Use this only for a real defect in the test, never for a test you
 have not made pass yet.
 Run the verify commands from `.factory/verify.toml` yourself before finishing.

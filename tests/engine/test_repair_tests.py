@@ -13,7 +13,6 @@ from tests.engine.scripts import Script
 pytestmark = pytest.mark.asyncio
 
 OPENCODE = {"coder": {"engine": "opencode"}}
-DEFECT_KEY = "agent.Implement.defective_tests"
 
 # test_bad passes `a` twice: it raises TypeError whatever add() does, so no implementation can satisfy it.
 BROKEN = '''from calc import add
@@ -49,8 +48,8 @@ class Defective(FakeCoder):
         if req.node_id == "Implement":
             result = await super().run(req, on_tool)
             if self.report:
-                result.output = {**OK, "status": "PARTIAL_SUCCESS", "context_updates": {
-                    DEFECT_KEY: {"tests/test_calc.py::test_bad": "add() gets `a` twice, so it raises TypeError"}}}
+                result.output = {**OK, "status": "PARTIAL_SUCCESS", "defective_tests": {
+                    "tests/test_calc.py::test_bad": "add() gets `a` twice, so it raises TypeError"}}
             return result
         if req.node_id == "RepairTests":
             self.requests.append(req)
@@ -111,3 +110,29 @@ async def test_a_repair_that_edits_an_implementation_file_is_refused(tmp_home, r
         rid = await e.start(repo=str(repo), run_id="sneaky")
         pause = await e.wait_pause(rid, "test_repair")
         assert "not locked tests: calc.py" in pause["summary"]
+
+
+async def test_implement_may_leave_the_code_alone_when_it_reports_a_defective_test(tmp_home, repo):
+    """Told to change nothing but report the test, Implement must not be pushed to edit files first (tsp-demo-mixed 33+1)."""
+    calls = {"n": 0}
+
+    class Quiet(Defective):
+        async def run(self, req, on_tool):
+            if req.node_id == "Implement":
+                calls["n"] += 1
+                if calls["n"] == 3:  # the round after repair, nothing to add
+                    return CoderResult(output=OK, tokens={"input": 1, "output": 1, "requests": 1})
+                if calls["n"] == 2:  # reports the test again and touches no file
+                    self.requests.append(req)
+                    return CoderResult(output={**OK, "status": "PARTIAL_SUCCESS", "defective_tests": {
+                        "tests/test_calc.py::test_bad": "add() gets `a` twice"}},
+                        tokens={"input": 1, "output": 1, "requests": 1})
+            return await super().run(req, on_tool)
+
+    coder = Quiet(report=False)
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": coder}) as e:
+        rid = await e.start(repo=str(repo), run_id="quiet")
+        res = await e.wait(rid)
+        assert res["status"] == "succeeded", e.describe(rid)
+        assert "RepairTests" in e.node_sequence(rid)
+        assert not [p for p in e.events(rid, "watchdog") if "no_change" in str(p)]

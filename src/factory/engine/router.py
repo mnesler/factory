@@ -390,6 +390,8 @@ async def execute_codergen(run_id: str, graph: Graph, node: Node, state: dict[st
         outcome = outcome_from(res)
     if node.role == "author_acceptance" and outcome.status.succeeded:
         state["lock"] = await gate_steps.record_lock(run_id, state["base_sha"], state["sha"], state["acceptance_key"])
+    if node.role == "implement" and outcome.defective_tests:
+        state["ctx"][DEFECTIVE_KEY] = dict(outcome.defective_tests)
     return outcome
 
 
@@ -418,7 +420,8 @@ async def require_changes(run_id: str, graph: Graph, node: Node, state: dict[str
     ws = c().workspace
     entry_tree = await blocking(ws.tree_of, run_id, entry_sha)
     tries = 1
-    while not res.get("aborted") and problems and await blocking(ws.tree_of, run_id, res["sha"]) == entry_tree:
+    while (not res.get("aborted") and problems and await blocking(ws.tree_of, run_id, res["sha"]) == entry_tree
+           and not reports_defective_test(state, res)):
         if tries == 1:
             state["steering"].append(
                 "Your last turn changed no files, so Verify and Review would see exactly the same code again. These "
@@ -555,6 +558,15 @@ def repair_targets(state: dict[str, Any], failing_ids: list[str]) -> dict[str, s
     done = set(state.get("repaired") or [])
     claimed = {canonical_test_id(k): str(v) for k, v in reported.items()}
     return {f: why for f in failing_ids if f not in done for k, why in claimed.items() if _test_matches(f, k)}
+
+
+def reports_defective_test(state: dict[str, Any], res: dict[str, Any]) -> bool:
+    """Implement left the code alone because a failing locked test is wrong, and said which: that is an answer."""
+    reported = (res.get("output") or {}).get("defective_tests")
+    if not isinstance(reported, dict) or not state.get("lock") or c().config.gate.test_repair != "auto":
+        return False
+    claimed = [canonical_test_id(k) for k in reported]
+    return any(_test_matches(f, k) for f in state["ctx"].get("verify.failing_ids") or [] for k in claimed)
 
 
 async def execute_repair_tests(run_id: str, graph: Graph, node: Node, state: dict[str, Any],
