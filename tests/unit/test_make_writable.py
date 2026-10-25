@@ -28,3 +28,26 @@ def test_symlinks_are_left_alone(tmp_path):
     (venv / "python").symlink_to(sys.executable)
     make_writable(venv)
     assert subprocess.run([str(venv / "python"), "-c", "pass"]).returncode == 0
+
+
+def test_checks_see_the_project_venv_but_the_build_that_makes_it_does_not():
+    from types import SimpleNamespace
+
+    from factory.engine.gate import with_venv
+
+    assert with_venv(SimpleNamespace(kind="build", run="python3 -m venv .venv")) == "python3 -m venv .venv"
+    assert with_venv(SimpleNamespace(kind="lint", run="ruff check .")).endswith("; ruff check .")
+
+
+def test_the_prefixed_command_finds_a_tool_in_the_venv(tmp_path):
+    from types import SimpleNamespace
+
+    from factory.engine.gate import with_venv
+
+    tool = tmp_path / ".venv" / "bin" / "mytool"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/bin/sh\necho found\n")
+    tool.chmod(0o755)
+    out = subprocess.run(["sh", "-c", with_venv(SimpleNamespace(kind="lint", run="mytool"))], cwd=tmp_path,
+                         capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert out.stdout.strip() == "found"
