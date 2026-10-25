@@ -136,3 +136,20 @@ async def test_implement_may_leave_the_code_alone_when_it_reports_a_defective_te
         assert res["status"] == "succeeded", e.describe(rid)
         assert "RepairTests" in e.node_sequence(rid)
         assert not [p for p in e.events(rid, "watchdog") if "no_change" in str(p)]
+
+
+async def test_a_test_that_keeps_failing_with_its_own_error_is_repaired_without_any_report(tmp_home, repo):
+    """Implement never says the test is wrong (tsp-demo-mixed 33+1 would not); Factory sees the test's own TypeError
+    in two Verify runs in a row and repairs it."""
+    coder = Defective(report=False)
+    async with Engine(tmp_home, Script(), OPENCODE, coders={"opencode": coder}) as e:
+        rid = await e.start(repo=str(repo), run_id="auto")
+        try:
+            res = await e.wait(rid, timeout=90)
+        except TimeoutError:
+            pytest.fail(e.describe(rid))
+        assert res["status"] == "succeeded", e.describe(rid)
+        assert e.node_sequence(rid) == ["Start", "Plan", "AuthorAcceptance", "CheckRed", "Implement", "Verify",
+                                        "Implement", "Verify", "RepairTests", "Implement", "Verify"]
+        amended = e.events(rid, "lock_amended")[0]["payload"]
+        assert "fails with an error in the test itself: TypeError" in amended["reasons"]["tests.test_calc::test_bad"]
