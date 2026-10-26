@@ -215,3 +215,12 @@ def test_a_bare_acceptance_id_covers_its_parametrized_cases():
     one_bad = evaluate_verify([res("u", "test", 1, {"t::a[x]": "pass", "t::a[y]": "fail", "t::b[1]": "pass"})],
                               mapping, baseline)
     assert not one_bad.ok and one_bad.failing_ids == ["t::a"]
+
+
+def test_a_command_recorded_by_exit_code_at_baseline_is_not_a_vanished_test_once_it_reports():
+    # The baseline repo is empty, so the script skips itself and the command has no report: it is recorded by name.
+    baseline = Baseline(commands={}, tests={"backend": "pass"})
+    reports_now = res("backend", "test", 0, {"tests.test_a::test_x": "pass"})
+    assert evaluate_verify([reports_now], {}, baseline).ok
+    failing_now = res("backend", "test", 1, {"tests.test_a::test_x": "fail"})
+    assert evaluate_verify([failing_now], {}, baseline).failing_ids == ["backend"]

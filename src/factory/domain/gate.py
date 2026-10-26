@@ -441,10 +441,15 @@ def evaluate_verify(
                 failure["note"] = SKIP_NOTE
             failures.append(failure)
             failing.add(tid)
+    # A command with no parseable report is recorded by its exit code under its own name. If it has a report now (its
+    # script skipped itself on the empty baseline repo and runs for real after the change), that name is gone from the
+    # report, so it follows the command's exit code instead of counting as a vanished test.
+    by_command = {canonical_test_id(r.name): "pass" if r.exit_code == 0 else "fail" for r in results
+                  if r.kind == "test"}
     for tid, base_status in baseline.tests.items():
         if not tid:
             continue  # a baseline recorded before nameless cases were ignored
-        status = tests.get(tid, "fail")
+        status = tests.get(tid) or by_command.get(tid, "fail")
         if STATUS_RANK[status] < STATUS_RANK[base_status]:
             failures.append({"kind": "regression", "id": tid, "status": status, "baseline": base_status,
                              **({"detail": details[tid]} if tid in details else {})})
