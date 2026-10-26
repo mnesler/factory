@@ -212,3 +212,24 @@ async def test_steer_and_stop_take_effect_at_next_tool_round(tmp_home, repo):
         await service.stop(rid)
         res = await e.wait(rid, timeout=60)
         assert res["status"] == "stopped"
+
+
+async def test_stop_during_a_slow_model_call_does_not_wait_for_it(tmp_home, repo):
+    import time
+
+    started = {}
+
+    def impl(step, m, i):
+        if step >= 1:
+            started.setdefault("at", time.monotonic())
+            time.sleep(25)  # a model call that takes far longer than the test allows
+        return call("grep", pattern=f"x{step}")
+
+    async with Engine(tmp_home, Script(Implement=impl), config={"watchdog": {"stagnation_rounds": 1000}}) as e:
+        rid = await e.start(repo=str(repo))
+        await e.wait_for(lambda: "at" in started, timeout=60)
+        t0 = time.monotonic()
+        await service.stop(rid)
+        res = await e.wait(rid, timeout=20)
+        assert res["status"] == "stopped"
+        assert time.monotonic() - t0 < 15

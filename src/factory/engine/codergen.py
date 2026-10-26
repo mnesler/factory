@@ -66,6 +66,35 @@ class AbortRun(Exception):
     pass
 
 
+STOP_POLL_SECONDS = 1.0
+
+
+async def _stop_pending(run_id: str) -> bool:
+    """A human's abort_run is waiting in the run's handoffs (peeked, not claimed)."""
+    rows = await blocking(c().storage.handoffs.list, run_id)
+    return any(r.get("status") == "pending" and r.get("kind") == "control"
+               and (r.get("payload") or {}).get("action") == "abort_run" for r in rows)
+
+
+async def _until_stopped(run_id: str, coro: Any) -> Any:
+    """Await `coro`, but abandon it with AbortRun as soon as a stop request arrives.
+
+    A stop is otherwise read between tool rounds, so a click during a long model call did nothing for as long as that
+    call took (the Stop button looked dead).
+    """
+    task = asyncio.ensure_future(coro)
+    while True:
+        done, _ = await asyncio.wait({task}, timeout=STOP_POLL_SECONDS)
+        if done:
+            return task.result()
+        if await _stop_pending(run_id):
+            # Do not await the cancelled task: the model request is a DBOS step that finishes before the cancellation
+            # lands, which is the wait this exists to avoid. Its outcome is discarded.
+            task.cancel()
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            raise AbortRun("stopped by user")
+
+
 # ---------------------------------------------------------------- models
 
 
@@ -520,9 +549,10 @@ async def codergen_workflow(run_id: str, node_id: str, visit: int, params: dict[
     while True:
         try:
             if history is None:
-                result = await agent.run(prompt, deps=deps, usage_limits=NO_LIMITS)
+                result = await _until_stopped(run_id, agent.run(prompt, deps=deps, usage_limits=NO_LIMITS))
             else:
-                result = await agent.run(resume, deps=deps, message_history=history, usage_limits=NO_LIMITS)
+                result = await _until_stopped(run_id, agent.run(resume, deps=deps, message_history=history,
+                                                                usage_limits=NO_LIMITS))
             break
         except RestartNode as exc:
             restarts += 1

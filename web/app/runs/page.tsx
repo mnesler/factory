@@ -1,6 +1,6 @@
 "use client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, OctagonX, Send } from "lucide-react";
+import { ExternalLink, Loader2, OctagonX, Send } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useMemo, useState } from "react";
 import { RunModels } from "@/components/model-picker";
@@ -63,6 +63,18 @@ function RunView({ id }: { id: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState("changes");
   const [steer, setSteer] = useState("");
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState("");
+  const stop = async () => {
+    setStopping(true);
+    setStopError("");
+    try {
+      await api.stop(id);
+    } catch (e) {
+      setStopping(false);
+      setStopError(e instanceof Error ? e.message : "Stop failed");
+    }
+  };
   const gitVersion = useMemo(() => events.filter((e) => ["tool_call", "node_outcome", "lock", "applied"].includes(e.kind)).length, [events]);
   const git = useQuery({ queryKey: ["git", id, gitVersion], queryFn: () => api.git(id), enabled: !!data, placeholderData: (p) => p });
   const applied = useMemo(() => [...events].reverse().find((e) => e.kind === "applied")?.payload ?? null, [events]);
@@ -126,11 +138,13 @@ function RunView({ id }: { id: string }) {
             <Button variant="outline" disabled={!steer} onClick={async () => { await api.steer(id, steer); setSteer(""); }} title="Steer">
               <Send />
             </Button>
-            <Button variant="destructive" onClick={() => api.stop(id)} title="Stop (abort_run)">
-              <OctagonX /> Stop
+            <Button variant="destructive" disabled={stopping} onClick={stop} title="Stop (abort_run): takes effect when the current model call or command returns">
+              {stopping ? <Loader2 className="animate-spin" /> : <OctagonX />} {stopping ? "Stopping…" : "Stop"}
             </Button>
+            {stopError && <p className="text-sm text-status-failed">{stopError}</p>}
           </div>
         )}
+        {done && run.status === "stopped" && <p className="text-sm text-muted-foreground">Stopped.</p>}
       </div>
 
       {graph && (

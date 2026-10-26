@@ -71,7 +71,7 @@ class ContainerSandbox:
             return
         self._cli("rm", "-f", name, check=False)
         args = ["run", "-d", "--name", name, "--label", f"factory.run={spec.run_id}",
-                "-v", f"{spec.work_dir}:/work:rw", "-w", "/work", "-e", "HOME=/tmp/home"]
+                "-v", work_mount(spec.work_dir), "-w", "/work", "-e", "HOME=/tmp/home"]
         if self.runtime == "podman":
             args += ["--userns=keep-id"]
         else:
@@ -107,7 +107,7 @@ class ContainerSandbox:
             conf = proxy_config(list(net))
             conf_path = spec.work_dir.parent / "squid.conf"
             conf_path.write_text(conf)
-            self._cli("run", "-d", "--name", proxy, "-v", f"{conf_path}:/etc/squid/squid.conf:ro",
+            self._cli("run", "-d", "--name", proxy, "-v", f"{conf_path}:/etc/squid/squid.conf:ro,z",
                       self.proxy_image)
             self._cli("network", "connect", "--alias", "egress-proxy", netname, proxy)
         return ["--network", netname, "-e", "HTTP_PROXY=http://egress-proxy:3128",
@@ -161,4 +161,6 @@ def proxy_config(hosts: list[str]) -> str:
 
 
 def work_mount(path: Path) -> str:
-    return f"{path}:/work:rw"
+    # `z` relabels the directory for SELinux (Fedora): without it the container is denied access to its own /work.
+    # It is ignored where SELinux is off.
+    return f"{path}:/work:rw,z"
