@@ -190,7 +190,7 @@ class SqliteStorage(SqlStorage):
         super().__init__(url, home, url)
 
     def _make_engine(self, url: str) -> Engine:
-        engine = create_engine(url, connect_args={"timeout": 30, "check_same_thread": False})
+        engine = create_engine(url, connect_args={"timeout": 60, "check_same_thread": False})
 
         @event.listens_for(engine, "connect")
         def _connect(dbapi_conn, _record):
@@ -198,7 +198,7 @@ class SqliteStorage(SqlStorage):
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL")
             cur.execute("PRAGMA synchronous=FULL")
-            cur.execute("PRAGMA busy_timeout=5000")
+            cur.execute("PRAGMA busy_timeout=60000")
             cur.execute("PRAGMA foreign_keys=ON")
             cur.close()
 
