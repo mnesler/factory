@@ -220,6 +220,18 @@ async def test_baseline_red_escalates_and_continue_tolerates(tmp_home, tmp_path)
         assert (await e.wait(rid))["status"] == "succeeded"
 
 
+async def test_a_second_run_from_the_same_base_reuses_the_baseline(tmp_home, tmp_path):
+    """tsp-demo-mixed 53+1 and 64+1: each run from the same main ran the whole suite again for its baseline."""
+    counter = tmp_path / "baseline-runs"
+    repo = make_python_repo(tmp_path / "r2", {".gitignore": "build/\n", ".factory/verify.toml": verify_toml(
+        lint=f"ls .factory/acceptance >/dev/null 2>&1 || echo x >> {counter}")})
+    async with Engine(tmp_home, Script(AuthorAcceptance=lambda s, m, i: author(i, m, s, with_verify=False))) as e:
+        for _ in range(2):
+            rid = await e.start(repo=str(repo))
+            assert (await e.wait(rid))["status"] == "succeeded"
+    assert counter.read_text().count("x") == 1
+
+
 async def test_a_command_the_environment_cannot_run_pauses_once_and_continue_verifies_again(tmp_home, tmp_path):
     """tsp-demo-mixed 38+1: `ruff: not found` sent unchanged code back to Implement for five rounds."""
     fixed = tmp_path / "tool-installed"

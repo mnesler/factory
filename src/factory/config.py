@@ -226,6 +226,9 @@ class GateCfg(BaseModel):
     # is locked for a run; a suite that grows past it (tsp-demo-mixed 37+1, with solver and frontend tests) would
     # leave no report, so every acceptance test counted as failing.
     command_timeout: str = "30m"
+    # Reuse the baseline run for a base SHA across runs: it depends only on the base, verify.toml and the sandbox, and
+    # rerunning the suite for every run that starts from the same main cost 15-25 minutes each (tsp-demo-mixed 53+1).
+    baseline_cache: bool = True
 
 
 class NotifyCfg(BaseModel):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from factory.domain.gate import (
     acceptance_path,
     classify_check_red,
     compute_lock,
+    environment_failure,
     evaluate_verify,
     make_baseline,
     parse_acceptance,
@@ -99,6 +102,52 @@ async def run_commands(run: dict[str, Any], cfg: VerifyConfig, label: str) -> li
     return results
 
 
+def _baseline_cache_file(run: dict[str, Any], base_sha: str, verify_text: str | None) -> Path:
+    spec = sandbox_spec(run)
+    backend = (run.get("options") or {}).get("sandbox") or c().config.sandbox.backend
+    key = hashlib.sha256(json.dumps([base_sha, verify_text or "", backend, spec.image]).encode()).hexdigest()
+    return c().config.home / "cache" / "baseline" / f"{key}.json"
+
+
+def _load_results(path: Path) -> list[CommandResult] | None:
+    try:
+        return [CommandResult(**d) for d in json.loads(path.read_text())]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_results(path: Path, results: list[CommandResult]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps([r.to_dict() for r in results]))
+    tmp.replace(path)
+
+
+def _cacheable(results: list[CommandResult]) -> bool:
+    """A run the environment broke, or a test command that left no report (a timeout, a crash), is not kept: fixing
+    the environment changes the answer."""
+    return not any(environment_failure(r.exit_code, r.output) or (r.kind == "test" and r.report is None)
+                   for r in results)
+
+
+async def baseline_results(run: dict[str, Any], base_sha: str, verify_text: str | None,
+                           cfg: VerifyConfig) -> list[CommandResult]:
+    """The verify.toml commands at the base SHA, with verify.toml taken from lock_sha; from the cache when an earlier
+    run already ran them against the same base."""
+    cont = c()
+    path = _baseline_cache_file(run, base_sha, verify_text)
+    if cont.config.gate.baseline_cache and (cached := await blocking(_load_results, path)) is not None:
+        return cached
+    await blocking(cont.workspace.restore, run["id"], base_sha, cont.config.sandbox.clean_exclude)
+    work = cont.workspace.paths(run["id"]).work
+    (work / ".factory").mkdir(exist_ok=True)
+    (work / VERIFY_TOML).write_text(verify_text or "")
+    results = await run_commands(run, cfg, "baseline")
+    if cont.config.gate.baseline_cache and _cacheable(results):
+        await blocking(_save_results, path, results)
+    return results
+
+
 @DBOS.step()
 async def record_lock(run_id: str, base_sha: str, sha: str, key: str) -> dict[str, Any]:
     cont = c()
@@ -138,11 +187,7 @@ async def check_red(run_id: str, base_sha: str, lock_d: dict[str, Any], criteria
     acc_ids = sorted({t for ts in mapping.values() for t in ts})
 
     # 1. Baseline at the base SHA, with verify.toml taken from lock_sha.
-    await blocking(ws.restore, run_id, base_sha, excl)
-    work = ws.paths(run_id).work
-    (work / ".factory").mkdir(exist_ok=True)
-    (work / VERIFY_TOML).write_text(verify_text or "")
-    base_results = await run_commands(run, cfg, "baseline")
+    base_results = await baseline_results(run, base_sha, verify_text, cfg)
     baseline = make_baseline(base_results, acc_ids, lock.acceptance)
 
     # 3. The acceptance tests at lock_sha, which has no implementation.
@@ -265,10 +310,6 @@ async def rebaseline(run_id: str, base_sha: str, lock_d: dict[str, Any]) -> dict
     cfg = parse_verify_toml(verify_text)
     mapping = parse_acceptance(await blocking(_read_text, run_id, lock.lock_sha, acceptance_path(lock.key)))
     acc_ids = sorted({t for ts in mapping.values() for t in ts})
-    await blocking(ws.restore, run_id, base_sha, excl)
-    work = ws.paths(run_id).work
-    (work / ".factory").mkdir(exist_ok=True)
-    (work / VERIFY_TOML).write_text(verify_text or "")
-    results = await run_commands(run, cfg, "baseline")
+    results = await baseline_results(run, base_sha, verify_text, cfg)
     await blocking(ws.restore, run_id, lock.lock_sha, excl)
     return make_baseline(results, acc_ids, lock.acceptance).model_dump()
