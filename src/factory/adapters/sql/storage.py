@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import socket
@@ -16,6 +15,7 @@ from sqlalchemy import Table, and_, case, create_engine, event, func, or_, selec
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
 
+from factory.adapters import _flock
 from factory.adapters.sql import schema as S
 from factory.config import DEFAULT_MAX_OUTPUT
 from factory.ports.storage import AlreadyPresent, Inserted, InsertResult, LockHeld
@@ -245,7 +245,7 @@ class FileLock:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _flock.try_lock_exclusive(fd)
         except BlockingIOError:
             os.close(fd)
             owner = pid_path.read_text().strip() if pid_path.exists() else "unknown"
@@ -260,7 +260,7 @@ class FileLock:
         except OSError:
             pass
         try:
-            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            _flock.unlock(self.fd)
             os.close(self.fd)
         except OSError:
             pass
