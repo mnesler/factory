@@ -334,7 +334,7 @@ class FileBlobStore:
         cutoff = time.time() - min_age_s
         for p in self.root.iterdir():
             try:
-                old = p.stat().st_mtime < cutoff
+                old = p.stat().st_mtime <= cutoff
             except FileNotFoundError:
                 continue
             if old and (p.name.endswith(".tmp") or (len(p.name) == 64 and p.name not in referenced)):

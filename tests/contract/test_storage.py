@@ -1,7 +1,5 @@
 """Storage contract suite, parametrized over every adapter (spec Section 3.7)."""
 
-import os
-import signal
 import subprocess
 import sys
 import threading
@@ -142,19 +140,20 @@ def test_singleton_lock_held_and_released_on_process_death(storage, tmp_home):
     backend = "postgres" if storage.dialect_name != "sqlite" else "sqlite"
     url = getattr(storage, "_url", "")
     code = (
-        "import sys, time\n"
+        "import os, sys, time\n"
         "from factory.bootstrap import build\nfrom factory.config import load_config\nfrom pathlib import Path\n"
         f"cfg = load_config(Path({str(tmp_home)!r}), {{'storage': {{'backend': {backend!r}, 'url': {url!r} or None}}}})\n"
         "s = build('storage', cfg.storage.backend, cfg)\nl = s.acquire_singleton_lock()\n"
-        "print('locked', flush=True)\ntime.sleep(60)\n"
+        "print('locked', os.getpid(), flush=True)\ntime.sleep(60)\n"
     )
     proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
     try:
-        assert proc.stdout.readline().strip() == "locked"
+        tag, child_pid = proc.stdout.readline().split()  # a venv launcher can make proc.pid differ
+        assert tag == "locked"
         with pytest.raises(LockHeld) as info:
             storage.acquire_singleton_lock()
-        assert str(proc.pid) in str(info.value) or "factory-daemon" in str(info.value)
-        os.kill(proc.pid, signal.SIGKILL)
+        assert child_pid in str(info.value) or "factory-daemon" in str(info.value)
+        proc.kill()
         proc.wait()
         deadline = time.monotonic() + 10
         while True:

@@ -63,7 +63,10 @@ def ensure_daemon() -> None:
     c = cfg()
     c.home.mkdir(parents=True, exist_ok=True)
     log = open(c.home / "daemon.log", "ab")  # noqa: SIM115 - handed to the detached daemon
-    subprocess.Popen([sys.executable, "-m", "factory.cli", "serve"], start_new_session=True, stdout=log,
+    detach: dict[str, Any] = (
+        {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+        if sys.platform == "win32" else {"start_new_session": True})
+    subprocess.Popen([sys.executable, "-m", "factory.cli", "serve"], **detach, stdout=log,
                      stderr=log, stdin=subprocess.DEVNULL, env={**os.environ, "PYDANTIC_AI_NO_BANNER": "1"})
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
