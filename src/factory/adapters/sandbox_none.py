@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from factory.ports.sandbox import ExecResult, SandboxSpec
 
@@ -65,6 +66,10 @@ def minimal_env(home: str, passthrough: tuple[str, ...] = ()) -> dict[str, str]:
         for name in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "PATHEXT", "USERPROFILE"):
             if name in os.environ:
                 env[name] = os.environ[name]
+    if sys.platform == "win32":  # the shell's own directory carries the coreutils (sed, cat, ...) tools expect
+        sh_dir = str(Path(shell_path()).parent)
+        if sh_dir.lower() not in env["PATH"].lower():
+            env["PATH"] = sh_dir + os.pathsep + env["PATH"]
     for name in passthrough:
         if name in os.environ:
             env[name] = os.environ[name]
@@ -184,7 +189,21 @@ def _signal_group(pid: int, sig: int) -> None:
 
 
 def shell_path() -> str:
-    return "/bin/sh" if sys.platform != "win32" else (shutil.which("sh") or "sh")
+    if sys.platform != "win32":
+        return "/bin/sh"
+    return shutil.which("sh") or _git_sh() or "sh"
+
+
+def _git_sh() -> str | None:
+    """Git for Windows ships sh.exe; find it from git itself when the daemon's PATH lacks usr/bin."""
+    git = shutil.which("git")
+    roots = [Path(git).resolve().parents[1], Path(git).resolve().parents[2]] if git else []
+    roots += [Path(os.environ[v]) / "Git" for v in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(v)]
+    for root in roots:
+        for rel in ("usr/bin/sh.exe", "bin/sh.exe"):
+            if (root / rel).is_file():
+                return str(root / rel)
+    return None
 
 
 class NoneSandbox:
