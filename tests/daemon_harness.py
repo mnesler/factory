@@ -93,10 +93,8 @@ class Daemon:
 
     def stop(self) -> None:
         if self.proc and self.proc.poll() is None:
-            if sys.platform == "win32":  # no SIGTERM to deliver; ending the process is all there is
-                self.kill9()
-                return
-            self.proc.send_signal(signal.SIGTERM)
+            # Windows has no SIGTERM; Ctrl+Break reaches the daemon's own process group and uvicorn shuts down on it.
+            self.proc.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM)
             try:
                 self.proc.wait(15)
             except subprocess.TimeoutExpired:

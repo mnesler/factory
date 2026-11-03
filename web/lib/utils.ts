@@ -42,7 +42,8 @@ export function ago(at?: string | null) {
 
 /** Fill an editor link template ({path}, optional {line}) for an absolute path; with no line, `:{line}` is dropped. */
 export function editorHref(template: string, path: string, line?: number | null) {
-  const p = path.startsWith("/") ? path : `/${path}`;
+  const slashed = path.replaceAll("\\", "/"); // a Windows path (backslashes) becomes forward slashes
+  const p = slashed.startsWith("/") ? slashed : `/${slashed}`;
   const t = line == null ? template.replace(/:?\{line\}/, "") : template.replace("{line}", String(line));
   return t.replace("{path}", encodeURI(p));
 }

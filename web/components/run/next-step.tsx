@@ -68,7 +68,7 @@ function Deliver({ run }: { run: Run }) {
       <div className="flex flex-wrap items-center gap-2">
         {run.repo_path && (
           <Button size="sm" disabled={!!busy} onClick={() => go("merge", { merge: true })} title={`git merge factory/${run.id} in ${run.repo_path}`}>
-            {busy === "merge" ? <Loader2 className="animate-spin" /> : <GitMerge />} Merge into {run.repo_path.split("/").pop()}
+            {busy === "merge" ? <Loader2 className="animate-spin" /> : <GitMerge />} Merge into {run.repo_path.split(/[\\/]/).pop()}
           </Button>
         )}
         <Button size="sm" variant="outline" disabled={!!busy} onClick={download}>
