@@ -131,7 +131,7 @@ def parse_junit_failures(xml_text: str) -> dict[str, str]:
 
 
 # The location line that ends a pytest traceback names the file the exception was raised in and its type.
-_RAISED_IN = re.compile(r"^(?P<file>[\w./-]+\.py):\d+: (?P<exc>[A-Za-z]+)\s*$", re.M)
+_RAISED_IN = re.compile(r"^(?P<file>[\w./\\-]+\.py):\d+: (?P<exc>[A-Za-z]+)\s*$", re.M)
 # Errors that, raised in a test's own code, mean the test is written wrong rather than the feature missing.
 TEST_CODE_ERRORS = frozenset({"TypeError", "NameError", "UnboundLocalError"})
 
@@ -142,7 +142,7 @@ def error_in_test_code(detail: str, locked_paths: Iterable[str]) -> str | None:
     raised = list(_RAISED_IN.finditer(detail or ""))
     if not raised or raised[-1].group("exc") not in TEST_CODE_ERRORS:
         return None
-    if raised[-1].group("file") not in set(locked_paths):
+    if raised[-1].group("file").replace("\\", "/") not in set(locked_paths):
         return None
     errors = [ln[1:].strip() for ln in detail.splitlines() if ln.startswith("E ")]
     return errors[0] if errors else raised[-1].group("exc")

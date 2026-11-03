@@ -291,6 +291,6 @@ def deploy_repo_files(app: str, target: str = "docker") -> dict[str, str]:
             text = p.read_text().replace("__APP__", app)
             if p.parent.name == "env":
                 text = text.replace("target: docker", f"target: {target}")
-            files[str(p.relative_to(root))] = text
+            files[p.relative_to(root).as_posix()] = text
     files["image.digest"] = "unset\n"  # registry/app:<git sha>@sha256:<digest>, written by the app pipeline
     return files

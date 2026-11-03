@@ -79,11 +79,15 @@ async def run_process(argv: list[str], cwd: str | None, env: dict[str, str], tim
         *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **_group_kwargs(),
     )
+    if sys.platform == "win32":
+        _job_adopt(proc)
     if procs is not None:
         procs.running.setdefault(run_id, set()).add(proc.pid)
     try:
         result = await _collect(proc, start, timeout_ms, grace_s)
     finally:
+        if sys.platform == "win32":
+            _job_release(proc.pid)
         if procs is not None:
             procs.running.get(run_id, set()).discard(proc.pid)
     if procs is not None and run_id in procs.stopped and not result.timed_out:
@@ -133,9 +137,47 @@ def _group_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+_JOBS: dict[int, int] = {}  # Windows: pid -> Job Object handle holding the command and everything it starts
+
+
+def _job_adopt(proc: asyncio.subprocess.Process) -> None:
+    """Put the command in a Job Object. taskkill /T misses MSYS children (sleep under Git's sh), and an orphan
+    that keeps the output pipe open stops asyncio from ever reporting the command as finished."""
+    import ctypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    job = k32.CreateJobObjectW(None, None)
+    handle = k32.OpenProcess(0x0100 | 0x0001, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if job and handle:
+        if k32.AssignProcessToJobObject(job, handle):
+            _JOBS[proc.pid] = job
+        else:
+            k32.CloseHandle(job)
+    if handle:
+        k32.CloseHandle(handle)
+
+
+def _job_release(pid: int) -> None:
+    job = _JOBS.pop(pid, None)
+    if job:
+        import ctypes
+
+        ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(job))
+
+
 def _signal_group(pid: int, sig: int) -> None:
-    if sys.platform == "win32":  # no group signals here: end the whole process tree
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+    if sys.platform == "win32":  # no group signals here: end the whole job, else the process tree
+        job = _JOBS.get(pid)
+        if job:
+            import ctypes
+
+            ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(job), 1)
+        else:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
         return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(os.getpgid(pid), sig)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from collections.abc import Callable
@@ -89,7 +90,8 @@ def acceptance_key(messages: list[ModelMessage]) -> str:
 
 
 def python() -> str:
-    return sys.executable
+    """The interpreter as the `sh -c` verify commands will run it: forward slashes, quoted if needed."""
+    return shlex.quote(Path(sys.executable).as_posix())
 
 
 def verify_toml(lint: str | None = None) -> str:
@@ -102,7 +104,7 @@ def verify_toml(lint: str | None = None) -> str:
     if lint:
         lines += ["[[commands]]", 'name = "lint"', 'kind = "lint"', f"run = {json.dumps(lint)}", ""]
     lines += ["[[commands]]", 'name = "unit"', 'kind = "test"',
-              f'run = "{py} -m pytest -q -p no:cacheprovider --junitxml=build/junit.xml"',
+              f"run = {json.dumps(f'{py} -m pytest -q -p no:cacheprovider --junitxml=build/junit.xml')}",
               'report = "build/junit.xml"', ""]
     return "\n".join(lines)
 

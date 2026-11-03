@@ -224,7 +224,7 @@ async def test_a_command_the_environment_cannot_run_pauses_once_and_continue_ver
     """tsp-demo-mixed 38+1: `ruff: not found` sent unchanged code back to Implement for five rounds."""
     fixed = tmp_path / "tool-installed"
     repo = make_python_repo(tmp_path / "r2", {".gitignore": "build/\n", ".factory/verify.toml": verify_toml(
-        lint=f"if [ -f calc.py ] && [ ! -f {fixed} ]; then no-such-linter .; fi")})
+        lint=f"if [ -f calc.py ] && [ ! -f {fixed.as_posix()} ]; then no-such-linter .; fi")})
 
     def impl(step, m, i):
         if step == 0:
@@ -248,7 +248,7 @@ async def test_stop_ends_the_running_command_and_verify_runs_no_more(tmp_home, t
     marker = tmp_path / "second-command-ran"
     cfg = (verify_toml() + '[[commands]]\nname = "slow"\nkind = "build"\n'
            'run = "if [ -f calc.py ]; then sleep 60; fi"\n\n'
-           f'[[commands]]\nname = "after"\nkind = "build"\nrun = "if [ -f calc.py ]; then touch {marker}; fi"\n')
+           f'[[commands]]\nname = "after"\nkind = "build"\nrun = "if [ -f calc.py ]; then touch {marker.as_posix()}; fi"\n')
     repo = make_python_repo(tmp_path / "repo", {"README.md": "# demo\n", ".gitignore": "build/\n__pycache__/\n",
                                                 ".factory/verify.toml": cfg})
     async with Engine(tmp_home, Script(AuthorAcceptance=lambda s, m, i: author(i, m, s, with_verify=False))) as e:
