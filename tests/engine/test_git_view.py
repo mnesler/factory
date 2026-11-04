@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from fastapi import HTTPException
 
@@ -22,7 +24,7 @@ async def test_git_view_lists_snapshot_commits_and_changed_files(tmp_home, tmp_p
         view = await service.git_view(rid)
         run = e.run(rid)
         assert view["base"] == run["base_sha"] and view["head"] == run["head_sha"] and view["lock"] == run["lock_sha"]
-        assert view["work_dir"].endswith("/gitview/work") and view["repo_path"] == str(repo)
+        assert Path(view["work_dir"]).parts[-2:] == ("gitview", "work") and view["repo_path"] == str(repo)
         assert view["editor_url"] == "vscode://vscode-remote/wsl+Ubuntu{path}:{line}"
         nodes = {c["subject"].split(":")[0] for c in view["commits"]}
         assert {"AuthorAcceptance", "Implement"} <= nodes

@@ -4,6 +4,8 @@ import stat
 import subprocess
 import sys
 
+import pytest
+
 from factory.engine.gate import make_writable
 
 
@@ -25,7 +27,12 @@ def test_a_missing_venv_is_fine(tmp_path):
 def test_symlinks_are_left_alone(tmp_path):
     venv = tmp_path / ".venv"
     venv.mkdir()
-    (venv / "python").symlink_to(sys.executable)
+    try:
+        (venv / "python").symlink_to(sys.executable)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    if sys.platform == "win32":
+        pytest.skip("a symlinked interpreter cannot find its pyvenv.cfg on Windows")
     make_writable(venv)
     assert subprocess.run([str(venv / "python"), "-c", "pass"]).returncode == 0
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from collections.abc import Iterator
@@ -10,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from factory.adapters import _flock
 from factory.ports.observability import Alert
 
 
@@ -27,7 +27,7 @@ class FakeObservability:
     @contextmanager
     def _state(self, write: bool = True) -> Iterator[dict[str, Any]]:
         with open(str(self.path) + ".lock", "a+") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            _flock.lock_exclusive(lf)
             try:
                 st = json.loads(self.path.read_text()) if self.path.exists() else {}
                 for k in ("alerts", "acked", "logs", "revisions"):
@@ -38,7 +38,7 @@ class FakeObservability:
                     tmp.write_text(json.dumps(st, indent=1))
                     os.replace(tmp, self.path)
             finally:
-                fcntl.flock(lf, fcntl.LOCK_UN)
+                _flock.unlock(lf)
 
     # ---- test helpers
     def fire(self, alert: Alert) -> None:

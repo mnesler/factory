@@ -74,7 +74,7 @@ class ContainerSandbox:
                 "-v", work_mount(spec.work_dir), "-w", "/work", "-e", "HOME=/tmp/home"]
         if self.runtime == "podman":
             args += ["--userns=keep-id"]
-        else:
+        elif hasattr(os, "getuid"):  # Docker Desktop on Windows has no host uid to map
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         args += self._network_args(spec)
         for port in spec.publish:

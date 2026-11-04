@@ -8,13 +8,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import shutil
 import signal
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 from factory.ports.sandbox import ExecResult, SandboxSpec
 
 TIMEOUT_NOTE = ("\n[Command timed out after {ms} ms and was terminated. "
                 "If it needs longer, re-run it with a larger timeout_ms (max 600000).]")
+SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has no SIGKILL
 STOPPED_NOTE = "\n[The run was stopped; this command was terminated.]"
 
 class RunProcesses:
@@ -37,7 +42,7 @@ class RunProcesses:
             _signal_group(pid, signal.SIGTERM)
         if pids:
             with contextlib.suppress(RuntimeError):  # no running loop: SIGTERM only
-                asyncio.get_running_loop().call_later(grace_s, lambda: [_signal_group(p, signal.SIGKILL) for p in pids])
+                asyncio.get_running_loop().call_later(grace_s, lambda: [_signal_group(p, SIGKILL) for p in pids])
 
     def forget(self, run_id: str) -> None:
         self.stopped.discard(run_id)
@@ -57,6 +62,14 @@ def minimal_env(home: str, passthrough: tuple[str, ...] = ()) -> dict[str, str]:
         "TERM": "dumb",
         "CI": "1",
     }
+    if sys.platform == "win32":  # CreateProcess and most Windows tools fail without these
+        for name in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "PATHEXT", "USERPROFILE"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+    if sys.platform == "win32":  # the shell's own directory carries the coreutils (sed, cat, ...) tools expect
+        sh_dir = str(Path(shell_path()).parent)
+        if sh_dir.lower() not in env["PATH"].lower():
+            env["PATH"] = sh_dir + os.pathsep + env["PATH"]
     for name in passthrough:
         if name in os.environ:
             env[name] = os.environ[name]
@@ -69,13 +82,17 @@ async def run_process(argv: list[str], cwd: str | None, env: dict[str, str], tim
     start = time.monotonic()
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **_group_kwargs(),
     )
+    if sys.platform == "win32":
+        _job_adopt(proc)
     if procs is not None:
         procs.running.setdefault(run_id, set()).add(proc.pid)
     try:
         result = await _collect(proc, start, timeout_ms, grace_s)
     finally:
+        if sys.platform == "win32":
+            _job_release(proc.pid)
         if procs is not None:
             procs.running.get(run_id, set()).discard(proc.pid)
     if procs is not None and run_id in procs.stopped and not result.timed_out:
@@ -104,7 +121,7 @@ async def _collect(proc: asyncio.subprocess.Process, start: float, timeout_ms: i
         try:
             await asyncio.wait_for(proc.wait(), grace_s)
         except TimeoutError:
-            _signal_group(proc.pid, signal.SIGKILL)
+            _signal_group(proc.pid, SIGKILL)
             await proc.wait()
     try:
         await asyncio.wait_for(reader, 5)
@@ -118,9 +135,75 @@ async def _collect(proc: asyncio.subprocess.Process, start: float, timeout_ms: i
                       duration_ms=int((time.monotonic() - start) * 1000), timed_out=timed_out)
 
 
+def _group_kwargs() -> dict:
+    """Own process group (POSIX session, Windows process group) so a stop reaches the command's children."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+_JOBS: dict[int, int] = {}  # Windows: pid -> Job Object handle holding the command and everything it starts
+
+
+def _job_adopt(proc: asyncio.subprocess.Process) -> None:
+    """Put the command in a Job Object. taskkill /T misses MSYS children (sleep under Git's sh), and an orphan
+    that keeps the output pipe open stops asyncio from ever reporting the command as finished."""
+    import ctypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    job = k32.CreateJobObjectW(None, None)
+    handle = k32.OpenProcess(0x0100 | 0x0001, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if job and handle:
+        if k32.AssignProcessToJobObject(job, handle):
+            _JOBS[proc.pid] = job
+        else:
+            k32.CloseHandle(job)
+    if handle:
+        k32.CloseHandle(handle)
+
+
+def _job_release(pid: int) -> None:
+    job = _JOBS.pop(pid, None)
+    if job:
+        import ctypes
+
+        ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(job))
+
+
 def _signal_group(pid: int, sig: int) -> None:
+    if sys.platform == "win32":  # no group signals here: end the whole job, else the process tree
+        job = _JOBS.get(pid)
+        if job:
+            import ctypes
+
+            ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(job), 1)
+        else:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+        return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(os.getpgid(pid), sig)
+
+
+def shell_path() -> str:
+    if sys.platform != "win32":
+        return "/bin/sh"
+    return shutil.which("sh") or _git_sh() or "sh"
+
+
+def _git_sh() -> str | None:
+    """Git for Windows ships sh.exe; find it from git itself when the daemon's PATH lacks usr/bin."""
+    git = shutil.which("git")
+    roots = [Path(git).resolve().parents[1], Path(git).resolve().parents[2]] if git else []
+    roots += [Path(os.environ[v]) / "Git" for v in ("ProgramFiles", "ProgramFiles(x86)") if os.environ.get(v)]
+    for root in roots:
+        for rel in ("usr/bin/sh.exe", "bin/sh.exe"):
+            if (root / rel).is_file():
+                return str(root / rel)
+    return None
 
 
 class NoneSandbox:
@@ -140,7 +223,7 @@ class NoneSandbox:
         self.ensure(spec)
         env = minimal_env(str(spec.work_dir.parent / "home"), self.env_passthrough)
         env["WORK"] = str(spec.work_dir)
-        return await run_process(["/bin/sh", "-c", command], str(spec.work_dir), env, timeout_ms,
+        return await run_process([shell_path(), "-c", command], str(spec.work_dir), env, timeout_ms,
                                  procs=self.procs, run_id=spec.run_id)
 
     def interrupt(self, run_id: str) -> None:

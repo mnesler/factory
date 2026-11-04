@@ -58,8 +58,10 @@ class Daemon:
         env = {**os.environ, "FACTORY_HOME": str(self.home), "PYDANTIC_AI_NO_BANNER": "1", **self.env,
                **(extra_env or {})}
         log = open(self.home / "daemon-test.log", "ab")  # noqa: SIM115 - owned by the daemon process
+        own_group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
+                     else {"start_new_session": True})
         self.proc = subprocess.Popen([sys.executable, "-m", "factory.cli", "serve"], env=env, stdout=log, stderr=log,
-                                     start_new_session=True)
+                                     **own_group)
         if wait:
             self.wait_healthy()
         return self
@@ -83,12 +85,16 @@ class Daemon:
 
     def kill9(self) -> None:
         assert self.proc
-        os.kill(self.proc.pid, signal.SIGKILL)
+        if sys.platform == "win32":  # the venv's python.exe is a launcher; end it and the daemon it started
+            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            os.kill(self.proc.pid, signal.SIGKILL)
         self.proc.wait()
 
     def stop(self) -> None:
         if self.proc and self.proc.poll() is None:
-            self.proc.send_signal(signal.SIGTERM)
+            # Windows has no SIGTERM; Ctrl+Break reaches the daemon's own process group and uvicorn shuts down on it.
+            self.proc.send_signal(signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM)
             try:
                 self.proc.wait(15)
             except subprocess.TimeoutExpired:

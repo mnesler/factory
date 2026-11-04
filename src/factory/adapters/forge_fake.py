@@ -6,7 +6,6 @@ add_issue, comment_as, close_pr, push_external, ...) drive it the way humans wou
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import hmac
 import json
@@ -20,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from factory.adapters import _flock
 from factory.ports.forge import PR, Comment, Event, Issue, MergeOutcome, Rejected, Status
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "Gitea", "GIT_AUTHOR_EMAIL": "gitea@localhost", "GIT_COMMITTER_NAME": "Gitea",
@@ -59,7 +59,7 @@ class FakeForge:
     @contextmanager
     def _state(self, write: bool = True) -> Iterator[dict[str, Any]]:
         with open(self.lock_path, "a+") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            _flock.lock_exclusive(lf)
             try:
                 st = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
                 st.setdefault("repos", {})
@@ -69,7 +69,7 @@ class FakeForge:
                     tmp.write_text(json.dumps(st, indent=1))
                     os.replace(tmp, self.state_path)
             finally:
-                fcntl.flock(lf, fcntl.LOCK_UN)
+                _flock.unlock(lf)
 
     def _repo(self, st: dict[str, Any], repo: str) -> dict[str, Any]:
         if repo not in st["repos"]:

@@ -19,14 +19,14 @@ def sh(cmd: str, cwd: Path, env: dict[str, str] | None = None) -> str:
     full = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     full.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                  "GIT_COMMITTER_EMAIL": "t@t", **(env or {})})
-    return subprocess.run(cmd, shell=True, cwd=cwd, env=full, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["sh", "-c", cmd], cwd=cwd, env=full, check=True, capture_output=True, text=True).stdout
 
 
 def deploy_repo(tmp_path: Path) -> tuple[Path, Path]:
     remote = tmp_path / "api-deploy.git"
-    sh(f"git init -q --bare -b main {remote}", tmp_path)
+    sh(f"git init -q --bare -b main {remote.as_posix()}", tmp_path)
     work = tmp_path / "work"
-    sh(f"git clone -q {remote} {work}", tmp_path)
+    sh(f"git clone -q {remote.as_posix()} {work.as_posix()}", tmp_path)
     for name, content in deploy_repo_files("api").items():
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         (work / name).write_text(content)
@@ -63,9 +63,10 @@ def test_revert_on_an_environment_branch_redeploys_the_previous_digest(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "deploys.log"
-    (bin_dir / "docker").write_text(f'#!/bin/sh\necho "$IMAGE $GIT_SHA" >> {log}\n')
+    script = f'#!/bin/sh\necho "$IMAGE $GIT_SHA" >> {log.as_posix()}\n'
+    (bin_dir / "docker").write_bytes(script.encode())  # LF only, for sh
     (bin_dir / "docker").chmod(0o755)
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
     first = sh("cat image.digest", work).strip()
     sh("sh scripts/deploy.sh dev", work, env)
     (work / "image.digest").write_text("registry.localhost/api:bbbbbbb@sha256:" + "2" * 64 + "\n")

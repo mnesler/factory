@@ -43,7 +43,7 @@ def resolve_path(work: Path, path: str | None) -> Path:
 
 
 def rel(work: Path, p: Path) -> str:
-    return str(p.resolve().relative_to(work.resolve())) if p.resolve() != work.resolve() else "."
+    return p.resolve().relative_to(work.resolve()).as_posix() if p.resolve() != work.resolve() else "."
 
 
 def locked_refusal(rel_path: str, lock: dict[str, Any] | None) -> str | None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 from collections.abc import Iterator
@@ -10,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from factory.adapters import _flock
 from factory.ports.ci import Build, RepoSettings
 
 
@@ -27,7 +27,7 @@ class FakeCI:
     @contextmanager
     def _state(self, write: bool = True) -> Iterator[dict[str, Any]]:
         with open(str(self.path) + ".lock", "a+") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            _flock.lock_exclusive(lf)
             try:
                 st = json.loads(self.path.read_text()) if self.path.exists() else {}
                 st.setdefault("builds", {})
@@ -41,7 +41,7 @@ class FakeCI:
                     tmp.write_text(json.dumps(st, indent=1))
                     os.replace(tmp, self.path)
             finally:
-                fcntl.flock(lf, fcntl.LOCK_UN)
+                _flock.unlock(lf)
 
     # ---- test helpers
     def set_default(self, status: str) -> None:

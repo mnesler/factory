@@ -88,7 +88,7 @@ def test_second_daemon_is_refused_and_lock_survives_kill9(tmp_path):
                                 env={**os.environ, "FACTORY_HOME": str(home)}, timeout=60)
         assert second.returncode == 1
         assert "another Factory daemon owns this store" in second.stderr
-        assert str(first.proc.pid) in second.stderr
+        assert str(first.call("GET", "/api/health")["pid"]) in second.stderr  # not the launcher's pid
         first.kill9()
         Daemon(home, port).start().stop()
     finally:

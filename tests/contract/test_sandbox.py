@@ -46,7 +46,8 @@ def test_exec_output_exit_code_and_cwd(sb):
     assert res.exit_code == 3 and "hello" in res.output and "err" in res.output
     assert (spec.work_dir / "made.txt").exists()
     st = (spec.work_dir / "made.txt").stat()
-    assert st.st_uid == os.getuid()
+    if hasattr(os, "getuid"):
+        assert st.st_uid == os.getuid()
 
 
 def test_env_not_inherited(sb, monkeypatch):

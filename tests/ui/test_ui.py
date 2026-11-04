@@ -192,7 +192,7 @@ def test_changes_tab_shows_snapshots_files_and_delivers(daemon, browser, tmp_pat
     assert changes.get_by_test_id("workspace-link").text_content() == git["work_dir"]
     row = changes.locator("[data-file='calc.py']")
     href = row.get_by_role("link", name="Open calc.py in editor").get_attribute("href")
-    assert href.endswith(f"{git['work_dir']}/calc.py")
+    assert href.endswith(f"{git['work_dir'].replace(chr(92), '/')}/calc.py")
     row.click()
     changes.get_by_test_id("diff").get_by_text("def add").first.wait_for()
     changes.get_by_role("button", name="File", exact=True).click()
