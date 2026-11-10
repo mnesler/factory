@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import platform
 import shutil
 import subprocess
@@ -36,10 +37,13 @@ class DesktopNotifier:
                 script = f'display notification {json.dumps(body)} with title {json.dumps(title)}'
                 subprocess.Popen(["osascript", "-e", script])
             elif is_wsl() and shutil.which("powershell.exe"):
-                subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", _toast_ps(title, body)],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                # WSLENV forwards the text into Windows as data; it is never part of the script.
+                env = {**_toast_env(title, body), "WSLENV": "FACTORY_TOAST_TITLE:FACTORY_TOAST_BODY"}
+                subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", _TOAST_PS],
+                                 env={**os.environ, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif system == "Windows":
-                subprocess.Popen(["powershell", "-NoProfile", "-Command", _toast_ps(title, body)])
+                subprocess.Popen(["powershell", "-NoProfile", "-Command", _TOAST_PS],
+                                 env={**os.environ, **_toast_env(title, body)})
             elif shutil.which("notify-send"):
                 subprocess.Popen(["notify-send", "--app-name=Factory", title, body])
             else:
@@ -48,17 +52,21 @@ class DesktopNotifier:
             log.warning("desktop notification failed: %s", exc)
 
 
-def _toast_ps(title: str, body: str) -> str:
-    esc = lambda s: s.replace("'", "''").replace("<", "&lt;").replace(">", "&gt;")
-    return (
-        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]"
-        " > $null; $t = [Windows.UI.Notifications.ToastTemplateType]::ToastText02; "
-        "$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent($t); "
-        f"$x.GetElementsByTagName('text')[0].AppendChild($x.CreateTextNode('{esc(title)}')) > $null; "
-        f"$x.GetElementsByTagName('text')[1].AppendChild($x.CreateTextNode('{esc(body)}')) > $null; "
-        "$n = [Windows.UI.Notifications.ToastNotification]::new($x); "
-        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Factory').Show($n)"
-    )
+def _toast_env(title: str, body: str) -> dict[str, str]:
+    return {"FACTORY_TOAST_TITLE": title, "FACTORY_TOAST_BODY": body}
+
+
+# The title and body arrive through the environment and are only ever read as data: interpolating them into
+# the script lets a quote character (PowerShell also treats the curly quotes as quotes) end the string.
+_TOAST_PS = (
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]"
+    " > $null; $t = [Windows.UI.Notifications.ToastTemplateType]::ToastText02; "
+    "$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent($t); "
+    "$x.GetElementsByTagName('text')[0].AppendChild($x.CreateTextNode($env:FACTORY_TOAST_TITLE)) > $null; "
+    "$x.GetElementsByTagName('text')[1].AppendChild($x.CreateTextNode($env:FACTORY_TOAST_BODY)) > $null; "
+    "$n = [Windows.UI.Notifications.ToastNotification]::new($x); "
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Factory').Show($n)"
+)
 
 
 class WebhookNotifier:
