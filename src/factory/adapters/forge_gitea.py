@@ -14,7 +14,7 @@ import time
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from factory.adapters import http
+from factory.adapters import _gitauth, http
 from factory.ports.forge import PR, Comment, Event, Issue, MergeOutcome, Rejected, Status
 
 
@@ -154,8 +154,9 @@ class GiteaForge:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update({"GIT_DIR": str(source), "GIT_TERMINAL_PROMPT": "0"})
         lease = f"--force-with-lease=refs/heads/{branch}:{expected_sha or ''}"
-        proc = subprocess.run(["git", "push", "-q", lease, self.clone_url(repo), f"{sha}:refs/heads/{branch}"],
-                              env=env, capture_output=True)
+        args, env = _gitauth.hide_credentials(["push", "-q", lease, self.clone_url(repo), f"{sha}:refs/heads/{branch}"],
+                                              env)
+        proc = subprocess.run(["git", *args], env=env, capture_output=True)
         if proc.returncode != 0:
             return "noop" if self.branch_sha(repo, branch) == sha else "rejected"
         return "pushed"

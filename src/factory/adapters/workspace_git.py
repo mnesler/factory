@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from factory.adapters import _flock
+from factory.adapters import _flock, _gitauth
 from factory.domain.truncation import OUTPUT_DIR
 from factory.ports.workspace import MergeResult, RunPaths
 
@@ -36,9 +36,11 @@ def run_git(args: list[str], cwd: Path | None = None, env: dict[str, str] | None
     base = {k: v for k, v in os.environ.items()
             if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")}
     full_env = {**base, **GIT_ENV, **(env or {})}
-    proc = subprocess.run(["git", *args], cwd=cwd, env=full_env, input=input, capture_output=True)
+    clean_args, full_env = _gitauth.hide_credentials(args, full_env)
+    proc = subprocess.run(["git", *clean_args], cwd=cwd, env=full_env, input=input, capture_output=True)
     if check and proc.returncode != 0:
-        raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.decode(errors='replace')}")
+        msg = f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.decode(errors='replace')}"
+        raise GitError(_gitauth.redact(msg))
     return proc
 
 
