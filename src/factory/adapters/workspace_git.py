@@ -52,6 +52,9 @@ class GitWorkspace:
     def paths(self, run_id: str) -> RunPaths:
         safe = run_id.replace("/", "_")
         root = self.runs_dir / safe
+        # Every caller may rmtree this root, so it must be a direct child of runs/ ('..' is FACTORY_HOME).
+        if not safe or set(safe) == {"."} or root.resolve().parent != self.runs_dir.resolve():
+            raise ValueError(f"invalid run ID {run_id!r}")
         return RunPaths(root=root, work=root / "work", snap=root / "snap.git")
 
     def exists(self, run_id: str) -> bool:
