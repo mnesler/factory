@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+# The forge suites run on the host sandbox; production config refuses that (issue #69, tests/unit/test_forge_sandbox.py).
+os.environ.setdefault("FACTORY_TEST_ALLOW_NONE_SANDBOX_IN_FORGE", "1")
 
 
 def free_port() -> int:
