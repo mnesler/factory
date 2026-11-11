@@ -232,7 +232,11 @@ Forge:
 
 ### 3.5 Credentials
 
-All are read by the daemon only. None is ever placed in the sandbox.
+All are read by the daemon only. None is ever placed in the sandbox, with one documented exception: the opt-in
+`coder.engine = "opencode"` (Section 20.2) runs the model client inside the container and passes it
+`OPENROUTER_API_KEY`. Agent commands inherit it and the container has network access to OpenRouter, so a
+prompt-injected agent could exfiltrate it. Use a dedicated, spend-limited key with that engine. A host-side proxy
+that adds the key would remove the exception; it is not built.
 
 | Variable | Used for | Mode |
 |---|---|---|

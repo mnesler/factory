@@ -37,4 +37,4 @@ Key concepts spanning files:
 - Storage defaults to SQLite (busy timeout 60s), optional Postgres; schema changes need an alembic migration in `adapters/sql/migrations/versions/`.
 - `templates/` holds onboarding/deploy repo templates; `stack/` is the local Gitea/Drone/Sonar docker stack (`factory stack up`).
 
-Credentials come from env vars only (`OPENROUTER_API_KEY`, `FACTORY_GITEA_TOKEN`, `FACTORY_GITEA_WEBHOOK_SECRET`, `FACTORY_DRONE_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`) and must never reach the sandbox. `--sandbox none` is never the default and is refused in forge mode.
+Credentials come from env vars only (`OPENROUTER_API_KEY`, `FACTORY_GITEA_TOKEN`, `FACTORY_GITEA_WEBHOOK_SECRET`, `FACTORY_DRONE_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`) and must never reach the sandbox. The one exception is the opt-in `coder.engine = "opencode"`, which passes `OPENROUTER_API_KEY` into the container (documented in README and spec 3.5). `--sandbox none` is never the default and is refused in forge mode.

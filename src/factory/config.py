@@ -34,6 +34,7 @@ class StorageCfg(BaseModel):
 class CoderCfg(BaseModel):
     """The agent that runs codergen nodes: Factory's own loop, or an off-the-shelf one inside the sandbox."""
 
+    # "opencode" passes OPENROUTER_API_KEY into the container (spec 3.5); use a dedicated, spend-limited key.
     engine: Literal["factory", "opencode"] = "factory"
     opencode_bin: str = ""  # path to the opencode binary on the host; empty looks it up on PATH and in ~/.opencode/bin
     timeout: str = "60m"  # wall-clock limit for one node
