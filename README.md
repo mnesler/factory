@@ -62,6 +62,11 @@ Credentials come from the environment and never reach the sandbox: `OPENROUTER_A
 `FACTORY_GITEA_TOKEN`, `FACTORY_GITEA_WEBHOOK_SECRET`, `FACTORY_DRONE_TOKEN`,
 `GOOGLE_APPLICATION_CREDENTIALS`.
 
+**One exception:** with `coder.engine = "opencode"` (off by default) `OPENROUTER_API_KEY` is passed into the run's
+container, because the OpenCode server runs there and calls OpenRouter itself. Commands the agent runs inherit it,
+so a prompt-injected agent can read it and send it out over the sandbox network. Use a dedicated key with a spend
+limit, and leave this engine off for untrusted issues. The default `factory` engine does not have this exposure.
+
 ```toml
 [storage]
 backend = "postgres"                 # default "sqlite" at $FACTORY_HOME/factory.db

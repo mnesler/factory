@@ -154,6 +154,9 @@ class OpenCodeCoder:
                   f"exec {GUEST_BIN} serve --hostname 0.0.0.0 --port {PORT} >{GUEST_DIR}/oc.log 2>&1")
         env = ["-e", f"HOME={GUEST_DIR}", "-e", f"OPENCODE_CONFIG_CONTENT={json.dumps(config)}"]
         if os.environ.get("OPENROUTER_API_KEY"):
+            # Documented exception to "no credentials in the sandbox" (spec 3.5, issue #71): agent commands inherit
+            # this and the container has network access, so use a dedicated, spend-limited key.
+            log.warning("run %s: passing OPENROUTER_API_KEY into the sandbox for the opencode engine", run_id)
             env += ["-e", "OPENROUTER_API_KEY"]  # by name: the value stays out of the process list
         self._docker("exec", "-d", *env, name, "sh", "-c", script)
         host_port = self.sandbox.host_port(run_id, PORT)
