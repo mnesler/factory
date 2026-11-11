@@ -1,6 +1,7 @@
 """Workspace (git) contract: snapshot, restore, overlay, diff, merge, push (spec Section 6)."""
 
 import subprocess
+import sys
 
 import pytest
 
@@ -176,3 +177,30 @@ def test_runs_of_one_repo_fetch_its_mirror_concurrently(tmp_path):
             mirrors = list(pool.map(lambda _: w._fetch_mirror(url, "acme/api"), range(8)))
         head = git(repo, "rev-parse", "HEAD").stdout.strip()
         assert git(mirrors[0], "rev-parse", "HEAD").stdout.strip() == head
+
+
+@pytest.mark.parametrize("bad", [".", "..", "...", ""])
+def test_paths_refuse_ids_that_leave_runs_dir(tmp_path, bad):
+    """A run ID must resolve to a direct child of runs/; '..' would otherwise be FACTORY_HOME (issue #64)."""
+    w = GitWorkspace(tmp_path / "home")
+    (tmp_path / "home").mkdir()
+    sentinel = tmp_path / "home" / "factory.db"
+    sentinel.write_text("data")
+    with pytest.raises(ValueError):
+        w.paths(bad)
+    with pytest.raises(ValueError):
+        w.init_standalone(bad, None, "factory/x")
+    assert sentinel.read_text() == "data"
+
+
+def test_paths_accept_ordinary_ids(tmp_path):
+    w = GitWorkspace(tmp_path / "home")
+    for ok in ["r1", "a.b", "x-y_z+q@1", ".hidden", "a..b"]:
+        assert w.paths(ok).root.parent == w.runs_dir
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="backslash is a separator only on Windows")
+def test_paths_refuse_backslash_traversal(tmp_path):
+    w = GitWorkspace(tmp_path / "home")
+    with pytest.raises(ValueError):
+        w.paths(r"a\..\..")

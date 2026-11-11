@@ -107,6 +107,13 @@ def list_repos() -> list[dict[str, Any]]:
     return sorted(found, key=lambda r: r["path"])
 
 
+def validate_run_id(run_id: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9._+@-]{1,200}", run_id):
+        raise ServiceError("run IDs may contain letters, digits and . _ + @ - only")
+    if set(run_id) == {"."}:
+        raise ServiceError("a run ID cannot be made only of dots")
+
+
 async def start_run(req: dict[str, Any]) -> dict[str, Any]:
     cont = c()
     if req.get("issue"):
@@ -117,8 +124,7 @@ async def start_run(req: dict[str, Any]) -> dict[str, Any]:
     if not goal:
         raise ServiceError("a goal is required")
     run_id = req.get("run_id") or new_run_id()
-    if not re.fullmatch(r"[A-Za-z0-9._+@-]{1,200}", run_id):
-        raise ServiceError("run IDs may contain letters, digits and . _ + @ - only")
+    validate_run_id(run_id)
     existing = await blocking(cont.storage.runs.get, run_id)
     if existing:
         await _ensure_started(run_id, existing["workflow_id"])
