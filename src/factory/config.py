@@ -318,6 +318,18 @@ class UiCfg(BaseModel):
     editor_url: str = ""
 
 
+# Test suites run forge flows on the host sandbox; setting this lifts the refusal. Never set it outside tests.
+ALLOW_NONE_IN_FORGE_ENV = "FACTORY_TEST_ALLOW_NONE_SANDBOX_IN_FORGE"
+
+
+def forge_sandbox_error(cfg: Config) -> str | None:
+    """Forge runs execute untrusted issue text; the `none` sandbox would run it on the host (spec 6.4)."""
+    if cfg.forge_mode and cfg.sandbox.backend == "none" and not os.environ.get(ALLOW_NONE_IN_FORGE_ENV):
+        return ("[sandbox] backend = \"none\" runs agent tools directly on this machine and is refused when "
+                "[forge] is configured; use the container backend")
+    return None
+
+
 class Config(BaseModel):
     home: Path = Field(default_factory=factory_home)
     storage: StorageCfg = Field(default_factory=StorageCfg)
@@ -342,6 +354,12 @@ class Config(BaseModel):
     postmortem: PostmortemCfg = Field(default_factory=PostmortemCfg)
     telemetry: TelemetryCfg = Field(default_factory=TelemetryCfg)
     ui: UiCfg = Field(default_factory=UiCfg)
+
+    @model_validator(mode="after")
+    def _forge_needs_isolation(self) -> Config:
+        if (reason := forge_sandbox_error(self)):
+            raise ValueError(reason)
+        return self
 
     @property
     def forge_mode(self) -> bool:

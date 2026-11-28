@@ -8,6 +8,7 @@ from typing import Any
 
 from dbos import DBOS, SetWorkflowID
 
+from factory.config import forge_sandbox_error
 from factory.domain.issue import missing_spec_reason, parse_issue
 from factory.domain.postmortem import overlay_snapshot
 from factory.engine import runtime
@@ -49,6 +50,10 @@ def prepare_forge_run(repo: str, number: int, source: str) -> dict[str, Any]:
     cont = c()
     forge, storage = cont.forge, cont.storage
     assert forge is not None
+    if (reason := forge_sandbox_error(cont.config)):
+        from factory.engine.service import ServiceError
+
+        raise ServiceError(reason)
     issue = forge.get_issue(repo, number)
     if issue.state != "open":
         return {"action": "skip", "reason": "issue is closed"}
