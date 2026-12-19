@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Factory — Code Health &amp; Design Review</title>
+  <style>
+    :root {
+      --bg-light: #f8fafc;
+      --bg-dark: #0b1120;
+      --card-light: #ffffff;
+      --card-dark: #111827;
+      --fg-light: #0f172a;
+      --fg-dark: #f1f5f9;
+      --muted-light: #475569;
+      --muted-dark: #94a3b8;
+      --border-light: #e2e8f0;
+      --border-dark: #1f2937;
+      --primary-light: #2563eb;
+      --primary-dark: #60a5fa;
+      --primary-fg-light: #ffffff;
+      --primary-fg-dark: #0b1120;
+      --success-light: #15803d;
+      --success-dark: #4ade80;
+      --warning-light: #b45309;
+      --warning-dark: #fbbf24;
+      --error-light: #b91c1c;
+      --error-dark: #f87171;
+      --code-light: #1e293b;
+      --code-dark: #e2e8f0;
+
+      --bg: var(--bg-light);
+      --card: var(--card-light);
+      --fg: var(--fg-light);
+      --muted: var(--muted-light);
+      --border: var(--border-light);
+      --primary: var(--primary-light);
+      --primary-fg: var(--primary-fg-light);
+      --success: var(--success-light);
+      --warning: var(--warning-light);
+      --error: var(--error-light);
+      --code: var(--code-light);
+      --chart-1: #2563eb;
+      --chart-2: #0891b2;
+      --chart-3: #d97706;
+      --chart-4: #7c3aed;
+      --chart-5: #16a34a;
+      --chart-6: #64748b;
+
+      color-scheme: light dark;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --card: var(--card-dark);
+        --fg: var(--fg-dark);
+        --muted: var(--muted-dark);
+        --border: var(--border-dark);
+        --primary: var(--primary-dark);
+        --primary-fg: var(--primary-fg-dark);
+        --success: var(--success-dark);
+        --warning: var(--warning-dark);
+        --error: var(--error-dark);
+        --code: var(--code-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --card: light-dark(var(--card-light), var(--card-dark));
+        --fg: light-dark(var(--fg-light), var(--fg-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --primary: light-dark(var(--primary-light), var(--primary-dark));
+        --primary-fg: light-dark(var(--primary-fg-light), var(--primary-fg-dark));
+        --success: light-dark(var(--success-light), var(--success-dark));
+        --warning: light-dark(var(--warning-light), var(--warning-dark));
+        --error: light-dark(var(--error-light), var(--error-dark));
+        --code: light-dark(var(--code-light), var(--code-dark));
+      }
+    }
+
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+
+    * { box-sizing: border-box; }
+    html { accent-color: var(--primary); }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1152px;
+      margin: 0 auto;
+      padding: 24px 16px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap;
+    }
+
+    header.top {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end;
+      gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    header.top h1 { margin: 4px 0; font-size: 24px; letter-spacing: -0.02em; }
+    header.top p { margin: 0; max-width: 680px; color: var(--muted); }
+    .meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
+      padding: 3px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--border);
+    }
+    .pill.ok { color: var(--success); }
+
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px;
+    }
+    .card h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .card-title-lg { font-size: 16px !important; text-transform: none !important; letter-spacing: normal !important; color: var(--fg) !important; }
+
+    .hero-grid {
+      display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px;
+    }
+    .col-4 { grid-column: span 4; }
+    .col-5 { grid-column: span 5; }
+    .col-3 { grid-column: span 3; }
+    .col-6 { grid-column: span 6; }
+    @media (max-width: 960px) {
+      .col-4, .col-5, .col-3, .col-6 { grid-column: span 12; }
+    }
+
+    .gauge-row { display: flex; align-items: center; gap: 18px; margin: 14px 0; }
+    .gauge-box { position: relative; width: 124px; height: 124px; flex-shrink: 0; }
+    .gauge-box svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+    .gauge-center {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+    }
+    .gauge-score { font-size: 32px; font-weight: 700; line-height: 1; }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      padding-top: 12px; border-top: 1px solid var(--border); text-align: center;
+    }
+    .kpi-num { font-size: 16px; font-weight: 700; }
+    .kpi-lbl { font-size: 12px; color: var(--muted); }
+
+    .radar-split { display: grid; grid-template-columns: 180px 1fr; gap: 14px; align-items: center; margin-top: 10px; }
+    @media (max-width: 560px) { .radar-split { grid-template-columns: 1fr; } }
+
+    .dim-btn {
+      width: 100%; text-align: left; background: none; border: 0; padding: 3px 0; color: inherit; cursor: pointer;
+    }
+    .dim-btn:hover .dim-name { color: var(--primary); }
+    .dim-top { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; gap: 8px; }
+    .bar-track { height: 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+
+    .sim-item {
+      display: flex; align-items: flex-start; gap: 8px; padding: 5px 6px;
+      border-radius: 6px; cursor: pointer; font-size: 12px;
+    }
+    .sim-item:hover { background: var(--bg); }
+
+    nav.tabs {
+      display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; white-space: nowrap;
+    }
+    .tab-btn {
+      background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 14px;
+      color: var(--muted); font-size: 14px; cursor: pointer;
+    }
+    .tab-btn:hover { color: var(--fg); }
+    .tab-btn[aria-selected="true"] { border-bottom-color: var(--primary); color: var(--fg); font-weight: 600; }
+
+    .filter-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px;
+    }
+    .btn {
+      font-size: 12px; font-weight: 500; padding: 6px 11px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--fg); cursor: pointer;
+    }
+    .btn.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .input, .select {
+      font-size: 12px; padding: 6px 10px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--fg);
+    }
+    .input { flex: 1; min-width: 180px; }
+
+    details.finding {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    }
+    details.finding > summary {
+      list-style: none; cursor: pointer; padding: 14px 16px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    }
+    details.finding > summary::-webkit-details-marker { display: none; }
+    details.finding > summary::before {
+      content: "▸"; font-size: 12px; color: var(--muted); transition: transform 0.2s ease; flex-shrink: 0;
+    }
+    details.finding[open] > summary::before { transform: rotate(90deg); }
+    details.finding::details-content {
+      interpolate-size: allow-keywords; overflow: clip; contain: layout;
+    }
+    details.finding:not([open])::details-content { block-size: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      details.finding::details-content {
+        transition: block-size 0.25s ease, content-visibility 0.25s ease;
+        transition-behavior: allow-discrete;
+      }
+    }
+    .finding-body {
+      padding: 12px 16px 16px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .sev-tag {
+      font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 5px; border: 1px solid currentColor;
+    }
+    .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 720px) { .two-col { grid-template-columns: 1fr; } }
+    .subbox {
+      padding: 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); font-size: 12px;
+    }
+    .subbox h3 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+    pre.snippet {
+      margin: 0; padding: 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+      color: var(--code); overflow-x: auto; font-size: 12px; line-height: 1.5;
+    }
+    code.loc {
+      padding: 2px 6px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); font-size: 12px;
+    }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-inline-size: 720px; font-size: 12px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 10px 12px; text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    th:has(> button) { padding: 0; }
+    th > button {
+      width: 100%; min-height: 38px; padding: 10px 12px; display: flex; align-items: center; gap: 6px;
+      background: transparent; border: 0; color: inherit; font: inherit; cursor: pointer; text-align: left;
+    }
+    th .sort-ind::after { content: "↕"; opacity: 0.45; }
+    th[aria-sort="ascending"] .sort-ind::after { content: "↑"; opacity: 1; color: var(--primary); }
+    th[aria-sort="descending"] .sort-ind::after { content: "↓"; opacity: 1; color: var(--primary); }
+    tbody tr:hover { background: var(--bg); }
+
+    .roadmap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 860px) { .roadmap-grid { grid-template-columns: 1fr; } }
+
+    .layer-row { display: grid; grid-template-columns: 240px 1fr 70px; align-items: center; gap: 10px; font-size: 12px; }
+    @media (max-width: 600px) { .layer-row { grid-template-columns: 150px 1fr 56px; } }
+
+    button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--primary); outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="top">
+      <div>
+        <div class="meta-row">
+          <span class="pill mono">mnesler/factory</span>
+          <span class="mono">HEAD 8f66f7c</span>
+          <span>·</span>
+          <span>Reviewed Dec 19, 2026</span>
+          <button id="theme-toggle" type="button" class="btn" title="Cycle theme (Auto / Light / Dark)">Theme: Auto</button>
+        </div>
+        <h1>Code Health &amp; Design Review</h1>
+        <p>Architectural, correctness, security, and scalability audit of the durable self-steering software factory (Python 3.12 / DBOS / PydanticAI / FastAPI / Next.js).</p>
+      </div>
+      <div class="meta-row">
+        <span class="pill mono">209 files · 27.4k LOC</span>
+        <span class="pill mono ok">235/235 fast tests ✓</span>
+        <span class="pill mono ok">ruff 0 · import-linter 2/2 ✓</span>
+      </div>
+    </header>
+
+    <section class="hero-grid" aria-label="Health Score Summary">
+      <div class="card col-4">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h2>Code Health Score</h2>
+          <span id="grade-badge" class="pill mono" style="font-weight:700;">Grade B</span>
+        </div>
+        <div class="gauge-row">
+          <div class="gauge-box">
+            <svg viewBox="0 0 120 120" role="img" aria-label="Code health score gauge">
+              <circle cx="60" cy="60" r="50" fill="none" stroke="var(--border)" stroke-width="10" />
+              <circle id="gauge-arc" cx="60" cy="60" r="50" fill="none" stroke="var(--primary)" stroke-width="10"
+                      stroke-linecap="round" stroke-dasharray="314.16" stroke-dashoffset="78.54"
+                      style="transition:stroke-dashoffset 0.35s ease, stroke 0.35s ease;" />
+            </svg>
+            <div class="gauge-center">
+              <span id="score-value" class="gauge-score tabular">75</span>
+              <span class="muted" style="font-size:12px;">/ 100</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+            <strong id="score-caption" style="font-size:13px;">Strong hexagonal foundation with hardening &amp; refactoring leverage.</strong>
+            <div class="mono muted" style="display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;">
+              <span>Critical: <strong style="color:var(--error)">3</strong></span>
+              <span>High: <strong style="color:var(--warning)">6</strong></span>
+              <span>Medium: <strong style="color:var(--fg)">6</strong></span>
+              <span>Low: <strong>2</strong></span>
+            </div>
+            <div id="sim-delta" style="color:var(--primary);font-weight:600;" class="hidden"></div>
+          </div>
+        </div>
+        <div class="kpi-grid">
+          <div><div class="kpi-num mono tabular">38</div><div class="kpi-lbl">Funcs CC ≥ 15</div></div>
+          <div><div class="kpi-num mono tabular">55</div><div class="kpi-lbl">Deferred imports</div></div>
+          <div><div class="kpi-num mono tabular">6</div><div class="kpi-lbl">Dropped SSE kinds</div></div>
+        </div>
+      </div>
+
+      <div class="card col-5">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h2>Dimension Breakdown</h2>
+          <span class="muted" style="font-size:12px;">Click a dimension to filter</span>
+        </div>
+        <div class="radar-split">
+          <svg id="radar-svg" viewBox="0 0 220 210" style="width:180px;height:172px;margin:0 auto;display:block;" role="img" aria-label="6-dimension radar chart"></svg>
+          <div id="dimension-bars" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+      </div>
+
+      <div class="card col-3" style="display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h2>Score Simulator</h2>
+          <button id="sim-reset" type="button" class="btn" style="padding:2px 8px;">Reset</button>
+        </div>
+        <p class="muted" style="margin:0;font-size:12px;">Toggle improvements to project score lift:</p>
+        <div id="sim-list" style="display:flex;flex-direction:column;gap:4px;"></div>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist" aria-label="Review sections">
+      <button type="button" role="tab" id="tab-findings" aria-selected="true" aria-controls="panel-findings" class="tab-btn">Findings &amp; Recommendations (17)</button>
+      <button type="button" role="tab" id="tab-architecture" aria-selected="false" aria-controls="panel-architecture" class="tab-btn">Architecture &amp; Design Blueprint</button>
+      <button type="button" role="tab" id="tab-hotspots" aria-selected="false" aria-controls="panel-hotspots" class="tab-btn">Complexity &amp; Hotspots Matrix</button>
+      <button type="button" role="tab" id="tab-roadmap" aria-selected="false" aria-controls="panel-roadmap" class="tab-btn">Prioritized Roadmap</button>
+    </nav>
+
+    <section id="panel-findings" role="tabpanel" aria-labelledby="tab-findings" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card filter-bar">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;" role="group" aria-label="Filter by severity">
+          <button type="button" data-sev="all" class="btn sev-btn active">All</button>
+          <button type="button" data-sev="critical" class="btn sev-btn">Critical</button>
+          <button type="button" data-sev="high" class="btn sev-btn">High</button>
+          <button type="button" data-sev="medium" class="btn sev-btn">Medium</button>
+          <button type="button" data-sev="low" class="btn sev-btn">Low</button>
+        </div>
+        <select id="cat-filter" class="select" aria-label="Filter by dimension">
+          <option value="all">All dimensions</option>
+          <option value="security">Security &amp; Isolation</option>
+          <option value="architecture">Architecture &amp; Modularity</option>
+          <option value="correctness">Correctness &amp; Durability</option>
+          <option value="performance">Performance &amp; Scalability</option>
+          <option value="maintainability">Maintainability &amp; Typing</option>
+          <option value="testing">Testing, Observability &amp; DX</option>
+        </select>
+        <input id="search-input" class="input" type="search" placeholder="Search files, symbols, findings…" aria-label="Search findings" />
+        <button id="toggle-all-btn" type="button" class="btn" aria-expanded="false">Expand all</button>
+      </div>
+      <div id="findings-count" class="muted" style="font-size:12px;" role="status"></div>
+      <div id="findings-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </section>
+
+    <section id="panel-architecture" role="tabpanel" aria-labelledby="tab-architecture" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+      <div class="hero-grid">
+        <div class="card col-6">
+          <h2 class="card-title-lg" style="margin-bottom:10px;">What Already Works Exceptionally Well</h2>
+          <ul class="muted" style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:8px;">
+            <li><strong style="color:var(--fg)">Mechanically Enforced Hexagonal Core:</strong> <code class="mono">import-linter</code> enforces 2 contracts across 140 files (745 deps) — <code class="mono">domain/</code>, <code class="mono">ports/</code>, and <code class="mono">engine/</code> stay completely free of drivers, and only <code class="mono">bootstrap.py</code> imports adapters.</li>
+            <li><strong style="color:var(--fg)">Pure Domain Separation:</strong> 17 modules (2,474 LOC) in <code class="mono">domain/</code> keep graph validation, gate evaluation, watchdog heuristics, calibration, and prompt fidelity deterministic and fast to test.</li>
+            <li><strong style="color:var(--fg)">Crash-Safe Durability &amp; Queue Isolation:</strong> DBOS workflows + idempotency keys + workflow versioning (<code class="mono">WORKFLOW_COMPAT_N</code>) + separate <code class="mono">code</code>/<code class="mono">work</code>/<code class="mono">aux</code> queues prevent human pauses and CI waits from starving workers.</li>
+            <li><strong style="color:var(--fg)">Zero-Secret Fast Suite:</strong> Scripted PydanticAI <code class="mono">FunctionModel</code>s + persistent fakes run 235 fast tests in 37s with no external services.</li>
+          </ul>
+        </div>
+        <div class="card col-6">
+          <h2 class="card-title-lg" style="margin-bottom:10px;">Structural Friction Points</h2>
+          <ul class="muted" style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:8px;">
+            <li><strong style="color:var(--fg)">Intra-Engine Circular Web (55 deferred imports):</strong> <code class="mono">engine/</code> hides bidirectional cycles (<code class="mono">router</code> ↔ <code class="mono">delivery</code> ↔ <code class="mono">judges</code> ↔ <code class="mono">steps</code>) behind 55 function-body imports.</li>
+            <li><strong style="color:var(--fg)">Untyped Mutable Dict State:</strong> <code class="mono">router.py</code> passes a 28-key <code class="mono">dict[str, Any]</code> with hidden side-channel keys (<code class="mono">_router_trips</code>, <code class="mono">suspects</code>, <code class="mono">tamper_allowed</code>).</li>
+            <li><strong style="color:var(--fg)">Fat Ports:</strong> <code class="mono">Workspace</code> (27 methods) and <code class="mono">Forge</code> (25 methods) bundle snapshots, UI presentation, mirror sync, PR ops, and onboarding.</li>
+            <li><strong style="color:var(--fg)">Backend/Frontend Contract Drift:</strong> Manual SSE event allowlist (<code class="mono">EVENT_KINDS</code>) silently drops 6 newer backend event kinds.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
+          <h2 class="card-title-lg">Recommended Engine &amp; Boundary Refactoring Map</h2>
+          <span class="muted" style="font-size:12px;">Target layering to eliminate circular engine imports &amp; god modules</span>
+        </div>
+        <div class="table-wrap">
+          <svg viewBox="0 0 860 320" style="width:100%;min-width:680px;height:auto;display:block;" role="img" aria-label="Target architecture layering diagram">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" />
+              </marker>
+            </defs>
+            <rect x="16" y="16" width="250" height="82" rx="10" fill="var(--bg)" stroke="var(--chart-1)" stroke-width="1.5" />
+            <text x="30" y="38" fill="var(--fg)" font-size="13" font-weight="600">daemon/ &amp; cli.py &amp; web/</text>
+            <text x="30" y="56" fill="var(--muted)" font-size="12">+ Bearer token + Origin/CSRF guard</text>
+            <text x="30" y="73" fill="var(--muted)" font-size="12">+ Unified SSE channel (no allowlist)</text>
+            <text x="30" y="90" fill="var(--muted)" font-size="12">+ Event-filtered React Query invalidation</text>
+
+            <rect x="305" y="16" width="250" height="82" rx="10" fill="var(--bg)" stroke="var(--chart-2)" stroke-width="1.5" />
+            <text x="319" y="38" fill="var(--fg)" font-size="13" font-weight="600">engine/services/ (split)</text>
+            <text x="319" y="56" fill="var(--muted)" font-size="12">run_service · provider_service · apply</text>
+            <text x="319" y="73" fill="var(--muted)" font-size="12">+ All git/fs ops via blocking()</text>
+            <text x="319" y="90" fill="var(--muted)" font-size="12">+ Scoped SQL cost/status queries</text>
+
+            <rect x="594" y="16" width="250" height="82" rx="10" fill="var(--bg)" stroke="var(--chart-4)" stroke-width="1.5" />
+            <text x="608" y="38" fill="var(--fg)" font-size="13" font-weight="600">adapters/ (via bootstrap.py)</text>
+            <text x="608" y="56" fill="var(--muted)" font-size="12">Split Workspace: Snapshot + GitView</text>
+            <text x="608" y="73" fill="var(--muted)" font-size="12">Split Forge: PR/Issue + Onboarding</text>
+            <text x="608" y="90" fill="var(--muted)" font-size="12">+ Bounded EventBus + Squid validation</text>
+
+            <rect x="16" y="128" width="539" height="106" rx="10" fill="var(--bg)" stroke="var(--chart-3)" stroke-width="1.5" />
+            <text x="30" y="150" fill="var(--fg)" font-size="13" font-weight="600">engine/workflows/ (acyclic decomposition of router.py)</text>
+            <rect x="30" y="162" width="120" height="58" rx="6" fill="var(--card)" stroke="var(--border)" />
+            <text x="40" y="182" fill="var(--fg)" font-size="12" font-weight="600">state.py</text>
+            <text x="40" y="198" fill="var(--muted)" font-size="12">Pydantic RunState</text>
+            <text x="40" y="213" fill="var(--muted)" font-size="12">Stop / Goto / Trip</text>
+
+            <rect x="162" y="162" width="120" height="58" rx="6" fill="var(--card)" stroke="var(--border)" />
+            <text x="172" y="182" fill="var(--fg)" font-size="12" font-weight="600">escalation.py</text>
+            <text x="172" y="198" fill="var(--muted)" font-size="12">Unified pause helper</text>
+            <text x="172" y="213" fill="var(--muted)" font-size="12">(replaces 12x dupes)</text>
+
+            <rect x="294" y="162" width="120" height="58" rx="6" fill="var(--card)" stroke="var(--border)" />
+            <text x="304" y="182" fill="var(--fg)" font-size="12" font-weight="600">handlers/</text>
+            <text x="304" y="198" fill="var(--muted)" font-size="12">codergen · gate</text>
+            <text x="304" y="213" fill="var(--muted)" font-size="12">repair · delivery</text>
+
+            <rect x="426" y="162" width="115" height="58" rx="6" fill="var(--card)" stroke="var(--border)" />
+            <text x="436" y="182" fill="var(--fg)" font-size="12" font-weight="600">router.py</text>
+            <text x="436" y="198" fill="var(--muted)" font-size="12">~250 LOC loop</text>
+            <text x="436" y="213" fill="var(--muted)" font-size="12">handler dispatch</text>
+
+            <rect x="594" y="128" width="250" height="106" rx="10" fill="var(--bg)" stroke="var(--chart-5)" stroke-width="1.5" />
+            <text x="608" y="150" fill="var(--fg)" font-size="13" font-weight="600">ports/ &amp; domain/ (pure core)</text>
+            <text x="608" y="172" fill="var(--muted)" font-size="12">✓ mypy/pyright protocol verification</text>
+            <text x="608" y="190" fill="var(--muted)" font-size="12">✓ Add VerdictsRepo.set_observe</text>
+            <text x="608" y="208" fill="var(--muted)" font-size="12">✓ Single-pass JUnit XML parser</text>
+            <text x="608" y="224" fill="var(--muted)" font-size="12">✓ Dispatch table in summarize_event</text>
+
+            <rect x="16" y="256" width="828" height="48" rx="10" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5 3" />
+            <text x="30" y="285" fill="var(--fg)" font-size="12" font-weight="600">Quality Gates (CI):</text>
+            <text x="155" y="285" fill="var(--muted)" font-size="12">GitHub Actions → ruff · import-linter (add engine DAG contract) · mypy/pyright · pytest fast · web tsc · SSE contract test</text>
+
+            <line x1="266" y1="57" x2="303" y2="57" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+            <line x1="430" y1="98" x2="430" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+            <line x1="555" y1="181" x2="592" y2="181" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+            <line x1="719" y1="98" x2="719" y2="126" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+          </svg>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title-lg" style="margin-bottom:12px;">Codebase Distribution by Layer</h2>
+        <div id="layer-bars" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </section>
+
+    <section id="panel-hotspots" role="tabpanel" aria-labelledby="tab-hotspots" class="hidden">
+      <div class="card">
+        <div style="margin-bottom:12px;">
+          <h2 id="hotspots-caption" class="card-title-lg">Architectural &amp; Complexity Hotspots</h2>
+          <p class="muted" style="margin:4px 0 0;font-size:12px;">Click any column header to sort. Metrics computed via Python AST across <code class="mono">src/</code> and static inspection of <code class="mono">web/</code>.</p>
+          <span id="table-status" class="sr-only" role="status"></span>
+        </div>
+        <div class="table-wrap" role="region" aria-labelledby="hotspots-caption" tabindex="0">
+          <table id="hotspots-table">
+            <caption class="sr-only">Code complexity and architectural hotspots table</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-type="text"><button type="button" commandfor="hotspots-table" command="--sort" aria-description="Sortable">File / Module <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th scope="col" data-type="number"><button type="button" commandfor="hotspots-table" command="--sort" aria-description="Sortable">LOC <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th scope="col" data-type="number" aria-sort="descending"><button type="button" commandfor="hotspots-table" command="--sort" aria-description="Sortable">Max CC <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th scope="col" data-type="text"><button type="button" commandfor="hotspots-table" command="--sort" aria-description="Sortable">Hotspot Symbol <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th scope="col" data-type="text"><button type="button" commandfor="hotspots-table" command="--sort" aria-description="Sortable">Primary Smell &amp; Target Refactor <span class="sort-ind" aria-hidden="true"></span></button></th>
+              </tr>
+            </thead>
+            <tbody id="hotspots-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-roadmap" role="tabpanel" aria-labelledby="tab-roadmap" class="hidden">
+      <div id="roadmap-grid" class="roadmap-grid"></div>
+    </section>
+  </div>
+
+  <script>
+    const DIMENSIONS = [
+      { id: "architecture", name: "Architecture & Modularity", short: "Arch", score: 78, weight: 0.20 },
+      { id: "correctness",  name: "Correctness & Durability",  short: "Correct", score: 75, weight: 0.20 },
+      { id: "security",     name: "Security & Isolation",      short: "Security", score: 66, weight: 0.20 },
+      { id: "maintainability", name: "Maintainability & Typing", short: "Maint", score: 77, weight: 0.15 },
+      { id: "performance",  name: "Performance & Scalability", short: "Perf", score: 70, weight: 0.10 },
+      { id: "testing",      name: "Testing, Obs & DX",         short: "Test/DX", score: 86, weight: 0.15 },
+    ];
+
+    const SIM_ACTIONS = [
+      { id: "sec_auth", label: "Daemon auth + Origin/CSRF + path confinement", lift: { security: 18, correctness: 2 } },
+      { id: "sec_open", label: "Close tracked #70–#72 (sandbox.toml lock, keys)", lift: { security: 10 } },
+      { id: "eng_router", label: "Decompose router.py + typed RunState + pause helper", lift: { architecture: 12, maintainability: 10 } },
+      { id: "cor_bugs", label: "Fix judge overrides, nested DBOS step & SSE drift", lift: { correctness: 13 } },
+      { id: "perf_fix", label: "Fix UI fetch storm, async git & SQL indexes", lift: { performance: 18 } },
+      { id: "ci_types", label: "Add mypy/pyright + GitHub Actions CI + web error UI", lift: { maintainability: 8, testing: 9, architecture: 3 } },
+    ];
+
+    const FINDINGS = [
+      {
+        id: "SEC-1", sev: "critical", cat: "security",
+        title: "Unauthenticated Daemon HTTP API exposes host file writes & unsandboxed execution",
+        files: ["src/factory/daemon/app.py:130", "src/factory/daemon/routes.py:58,103,223", "src/factory/engine/service.py:72,539", "stack/traefik-dynamic.yaml"],
+        summary: "FastAPI endpoints enforce no authentication token or Origin/CSRF validation while allowing arbitrary local file writes (`apply --patch`), repo creation at arbitrary paths, and `--sandbox none` runs.",
+        detail: "POST `/api/runs/{id}/apply` executes `Path(patch).expanduser().write_text(text)` with any client-supplied path; POST `/api/repos` creates git repos anywhere when `/` is in `name`; POST `/api/runs` accepts `sandbox: 'none'`. Because forge mode exposes the daemon via Traefik at `http://factory.localhost`, any browser tab or DNS-rebinding attack on the machine can trigger host code execution or file overwrite.",
+        recommendation: "1) Generate a per-install bearer token in `$FACTORY_HOME/daemon.token` (0600) required by CLI and set via SameSite=Strict HttpOnly session cookie for the UI. 2) Enforce strict `Host` + `Origin` allowlist middleware. 3) Restrict `/api/runs/{id}/apply` over HTTP to return patch downloads (already supported by GET `/patch`) or confine writes to an approved directory.",
+        snippet: "# daemon/app.py — add Host/Origin + token guard middleware\nALLOWED_HOSTS = {'127.0.0.1', 'localhost', 'factory.localhost'}\n# Reject non-GET requests whose Origin host != request Host,\n# and validate Authorization: Bearer <daemon.token> (or session cookie)."
+      },
+      {
+        id: "SEC-2", sev: "critical", cat: "security",
+        title: "Path traversal & symlink escape in `.factory/verify.toml` `report` path",
+        files: ["src/factory/engine/gate.py:80-94"],
+        summary: "`work / cmd.report` is not confined to `/work`, allowing absolute paths or `../` to unlink or read arbitrary host files.",
+        detail: "In `run_commands()`, `rp = work / cmd.report` is passed directly to `rp.unlink()` (line 83) and `rp.read_text()` (line 93). In Python `pathlib`, `Path('/work') / '/etc/passwd'` silently discards `/work` and resolves to `/etc/passwd`. A malicious repo or symlink inside `/work` can delete daemon-writable files or leak host file contents.",
+        recommendation: "Reuse `resolve_path(work, cmd.report)` (from a shared domain/workspace path helper) and reject symlinks (`rp.is_symlink()`) before both `unlink()` and `read_text()`.",
+        snippet: "rp = resolve_confined(work, cmd.report)  # raises GateError if outside work\nif rp.exists() and not rp.is_symlink() and rp.is_file():\n    rp.unlink()"
+      },
+      {
+        id: "SEC-3", sev: "critical", cat: "security",
+        title: "Squid egress proxy config injection compounds unlocked `.factory/sandbox.toml` (#70)",
+        files: ["src/factory/adapters/sandbox_container.py:149-160", "src/factory/engine/router.py:110-118"],
+        summary: "`proxy_config(hosts)` interpolates untrusted allow-list host strings straight into `squid.conf` without validation.",
+        detail: "`domains = ' '.join(hosts)` is interpolated into `acl allowed dstdomain {domains}\\n`. Combined with tracked issue #70 (`.factory/sandbox.toml` controls `image` and `network` without being locked), an entry containing newlines or Squid syntax (e.g. `example.com\\nhttp_access allow all`) can bypass the egress allowlist entirely.",
+        recommendation: "1) Lock `.factory/sandbox.toml` in `PIPELINE_FILES` and require explicit operator approval/allowlist for custom images or non-`off` networks. 2) Strictly validate every egress domain against `^[.]?[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+$` before writing `squid.conf`.",
+        snippet: "_DOMAIN_RE = re.compile(r'^\\.?[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9-]+)+$')\nfor h in hosts:\n    if not _DOMAIN_RE.fullmatch(h):\n        raise ValueError(f'invalid egress host: {h!r}')"
+      },
+      {
+        id: "COR-1", sev: "high", cat: "correctness",
+        title: "Per-run model overrides silently ignored by Tier 1/2 judges & mislogged in reviews",
+        files: ["src/factory/engine/judges.py:160-190,333,352,357-362", "src/factory/engine/router.py:311", "src/factory/engine/codergen.py:525"],
+        summary: "`judge_workflow` and `judge_node_workflow` never set `_overrides`, `review_workflow` logs the default model instead of the override, and ContextVar tokens are never reset.",
+        detail: "1) `judge_workflow` runs `TIER1_AGENT` and `TIER2_AGENT` on the `aux` queue without loading `run['models']` or binding `_overrides`, so `--model tier1=...` / `--model tier2=...` overrides are silently dropped. 2) `router.py:311` does not pass `model_overrides` to `judge_node_workflow`. 3) `review_workflow` line 352 records `c().models.model_name('review')` without passing `review_input['model_overrides']`. 4) `_overrides.set(...)` is never paired with `try/finally: _overrides.reset(token)`, risking cross-task bleed if workflows share context.",
+        recommendation: "Introduce a small `scoped_model_overrides(overrides)` context manager wrapping `_overrides.set`/`reset`, load `run['models']` in `load_judge_input`, pass overrides into `judge_node_workflow`, and pass them to `model_name(...)` when persisting verdicts/reviews.",
+        snippet: "@contextlib.contextmanager\ndef model_overrides(overrides: dict[str, str] | None):\n    tok = _overrides.set(overrides or {})\n    try:\n        yield\n    finally:\n        _overrides.reset(tok)"
+      },
+      {
+        id: "COR-2", sev: "high", cat: "correctness",
+        title: "SSE Event Drift: 6 emitted backend event kinds are silently dropped by Web UI",
+        files: ["web/lib/sse.ts:6-11", "src/factory/daemon/sse.py:20", "src/factory/engine/router.py:452,475,686", "src/factory/engine/coder.py:121", "src/factory/engine/gate.py"],
+        summary: "Native `EventSource` only invokes listeners for explicitly registered named events; 6 newer backend kinds are missing from `EVENT_KINDS`.",
+        detail: "Backend emits `event: <row['kind']>`, forcing `web/lib/sse.ts` to maintain a manual array of 27 `EVENT_KINDS`. Recent additions — `lock_amended`, `amend_lock`, `defective_tests_marked`, `plan_criteria_restored`, `model_output_retry`, and `coder_usage` — were never added to `EVENT_KINDS`, so browsers silently discard them.",
+        recommendation: "Emit a single stable SSE event name (`event: factory` or default `message`) since `kind` is already inside the JSON payload (`payload.kind`), and attach a single `es.onmessage` listener. Keep named events only if external consumers rely on them, backed by a contract test asserting `web/lib/sse.ts` matches a single `EVENT_KINDS` registry in Python.",
+        snippet: "// daemon/sse.py: omit per-kind SSE event name (or emit event: 'factory')\n// web/lib/sse.ts: one listener never drifts\nes.addEventListener('factory', handle);"
+      },
+      {
+        id: "COR-3", sev: "high", cat: "correctness",
+        title: "Nested `@DBOS.step()` call inside `@DBOS.step()` in `coder.py`",
+        files: ["src/factory/engine/coder.py:72,121"],
+        summary: "`run_coder` (a DBOS step) directly awaits `record_event` (also a DBOS step).",
+        detail: "Calling a `@DBOS.step()` inside another `@DBOS.step()` violates DBOS's flat workflow→step model and risks duplicate/broken replay semantics or unexpected step-ID collisions. Elsewhere in `run_coder` (line 105), events are correctly written via `blocking(cont.storage.events.append, ..., f'{base_key}:...')`.",
+        recommendation: "Replace `await record_event(...)` at `coder.py:121` with `await blocking(cont.storage.events.append, run_id, node_id, 'coder_usage', ..., f'{base_key}:coder_usage')` so all writes within `run_coder` share its deterministic idempotency key prefix.",
+        snippet: "await blocking(cont.storage.events.append, run_id, node_id, 'coder_usage',\n               jsonable({...}), f'{base_key}:coder_usage')"
+      },
+      {
+        id: "ARC-1", sev: "high", cat: "architecture",
+        title: "`router.py` God Module (1,106 LOC) & 55 deferred intra-engine imports",
+        files: ["src/factory/engine/router.py:1-1106", "src/factory/engine/delivery.py", "src/factory/engine/judges.py", "src/factory/engine/steps.py"],
+        summary: "All node executors, prompt assembly, escalation logic, test-repair orchestration, and DBOS routing live in one 1,106-line file with bidirectional cycles across `engine/`.",
+        detail: "Static AST analysis shows 55 function-local `from factory...` imports inside `src/factory/engine/` (16 in `router.py`, 7 in `delivery.py`, 5 in `service.py`, 5 in `forge_service.py`) used to break circular imports (`router` ↔ `delivery` ↔ `judges` ↔ `steps`). Meanwhile, the 10-line `router_trip → human_pause → abort/steer` block is copy-pasted 12+ times.",
+        recommendation: "Extract: (1) `engine/state.py` (`RunState`, `Stop`, `Goto`), (2) `engine/escalation.py` (single `pause_for_human(...)` helper eliminating 12 duplicates), and (3) `engine/handlers/` (`codergen_handler`, `gate_handler`, `repair_handler`, `delivery_handler`) dispatched via a registry dict so `router.py` shrinks to ~250 LOC. Add a 3rd `import-linter` `layers` contract inside `factory.engine`.",
+        snippet: "# engine/escalation.py — replaces 12 copy-pasted pause blocks\nasync def pause_or_stop(run_id, node_id, signal, detail, counter, state, *, window=None, fail_on_abort=False):\n    routed = await router_trip(run_id, node_id, signal, signal, 1, detail[:500], window or {}, state.scope)\n    answer = await human_pause(run_id, node_id, signal, counter, summary=detail[:500],\n                               signature=signal, watchdog_event_id=routed['watchdog_event_id'])\n    if answer['action'] == 'abort_run':\n        raise Stop(answer.get('message') or signal, FAILED if fail_on_abort else STOPPED)\n    return answer"
+      },
+      {
+        id: "PRF-1", sev: "high", cat: "performance",
+        title: "Web UI Run Page triggers a 6-query backend fetch storm on every SSE event",
+        files: ["web/app/runs/page.tsx:78-81", "src/factory/daemon/routes.py:146-156"],
+        summary: "`queryKey: ['details', id, events.length]` refires `GET /api/runs/{id}/details` (6 SQL queries) on every single tool call and leaks cache entries.",
+        detail: "Every SSE message increments `events.length`, creating a brand-new React Query cache key and triggering 6 DB queries (`handoffs`, `watchdog`, `verdicts`, `reviews`, `ci_results`, `postmortems`) even for unrelated `tool_call` or `runs` events. Over a 300-event run, one open tab issues ~1,800 redundant SQL queries and retains 300 stale cache buckets in memory. `gitVersion` similarly refetches full git log + diff_stat on every `tool_call`.",
+        recommendation: "Use stable query keys `['details', id]` and `['git', id]`. In the `useEventStream` callback, selectively call `qc.invalidateQueries({ queryKey: ['details', id] })` only when `e.kind` is one of the 6 detail kinds, and debounce `['git', id]` invalidation (e.g. 1s) only on mutating `tool_call` / `lock` / `seal` events.",
+        snippet: "// web/app/runs/page.tsx\nconst DETAIL_KINDS = new Set(['handoffs', 'watchdog_events', 'judge_verdicts', 'review_verdicts', 'ci_results', 'postmortems']);\n// Inside SSE onEvent:\nif (DETAIL_KINDS.has(e.kind)) qc.invalidateQueries({ queryKey: ['details', id] });"
+      },
+      {
+        id: "PRF-2", sev: "high", cat: "performance",
+        title: "Full-table scans in `costs_for()` & `list_runs()` plus sync `git` calls on FastAPI loop",
+        files: ["src/factory/engine/service.py:148-156,210-233,420-427,547-564", "src/factory/adapters/sql/schema.py:80-89"],
+        summary: "Single-run views aggregate every historical `model_requests` and `forge_runs` row; `start_run`/`apply` run blocking `subprocess.run(['git', ...])` directly on the event loop.",
+        detail: "1) `get_run(run_id)` calls `costs_for([run])` which runs an unfiltered `GROUP BY run_id` over all `model_requests` and loads ALL `forge_runs` rows into Python memory. 2) `list_runs()` fetches up to 100,000 `applied` events from `run_events`. 3) `start_run` (lines 148-156) and `apply` (lines 547-564) invoke synchronous `_git(...)` directly inside `async def` handlers, blocking SSE and health checks. 4) `run_events` lacks composite `(run_id, id)` and `(run_id, kind, id)` indexes.",
+        recommendation: "Add scoped `cost_for_runs(run_ids)` and `applied_run_ids(run_ids)` SQL queries, add Alembic migration with composite index `ix_run_events_run_kind_id (run_id, kind, id)`, and wrap all `_git(...)` calls in `await blocking(...)`.",
+        snippet: "# Scoped cost query in ModelRequestsRepo\ndef cost_for_runs(self, run_ids: Sequence[str]) -> dict[str, float]:\n    if not run_ids: return {}\n    q = select(t.c.run_id, func.sum(t.c.cost)).where(t.c.run_id.in_(run_ids)).group_by(t.c.run_id)"
+      },
+      {
+        id: "ARC-2", sev: "medium", cat: "architecture",
+        title: "Untyped 28-key mutable `state` dict with hidden side-channel keys",
+        files: ["src/factory/engine/router.py:72-89,712,804,925,949"],
+        summary: "Workflow checkpoints and inter-function communication rely on raw `dict[str, Any]` keys including private transient mutations (`_router_trips`).",
+        detail: "`initial_state()` creates a 28-key dict; later functions mutate undeclared keys (`tamper_allowed`, `suspects`, `repaired`, `parallel_results`, `_router_trips`). `execute_verify` and `execute_review` smuggle trips back to `route()` via `state['_router_trips']` instead of returning them cleanly in a typed result object.",
+        recommendation: "Model workflow state with a Pydantic `RunState` (`model_dump(mode='json')` for DBOS/checkpoint serialization) and return a `NodeResult(outcome, trips)` dataclass from `execute_node()` to eliminate the `_router_trips` side channel.",
+        snippet: "@dataclass(frozen=True)\nclass NodeResult:\n    outcome: Outcome\n    trips: list[tuple[Trip, dict[str, Any]]] = field(default_factory=list)"
+      },
+      {
+        id: "ARC-3", sev: "medium", cat: "architecture",
+        title: "Fat `Workspace` (27 methods) and `Forge` (25 methods) Protocols",
+        files: ["src/factory/ports/workspace.py:24-58", "src/factory/ports/forge.py:71-101", "src/factory/adapters/forge_fake.py:42"],
+        summary: "Broad port protocols force adapters and fakes to implement 25–48 methods spanning unrelated concerns.",
+        detail: "`Workspace` mixes execution snapshots (`restore`, `snapshot`, `overlay`), forge mirror sync (`init_forge`, `fetch_base`, `push`), and UI presentation (`log`, `diff_stat`, `export_patch`). `Forge` mixes webhook verification, PR/issue CRUD, git pushing, and one-time repo onboarding (`ensure_labels`, `protect_branch`, `open_files_pr`).",
+        recommendation: "Split into cohesive sub-protocols (`WorkspaceSnapshots` + `WorkspaceInspector` + `WorkspaceRemote`; `ForgeCore` + `ForgeOnboarding`) composed on the container or inherited by the aggregate port, shrinking test doubles for unit/engine suites.",
+        snippet: "class Workspace(WorkspaceSnapshots, WorkspaceInspector, WorkspaceRemote, Protocol):\n    pass  # callers depend only on the narrow slice they actually use"
+      },
+      {
+        id: "MNT-1", sev: "medium", cat: "maintainability",
+        title: "No Python static type checker (`mypy`/`pyright`) — protocol drift already slipped in",
+        files: ["pyproject.toml", "Makefile", "src/factory/ports/storage.py:67-74", "src/factory/engine/judges.py:240"],
+        summary: "`VerdictsRepo.set_observe` is called in `engine/judges.py` but omitted from `ports/storage.py`; no static type check runs in `make lint`.",
+        detail: "While `web/` enforces `tsc --noEmit`, the 15.8k-LOC Python backend has no `mypy` or `pyright` step. As a result, `VerdictsRepo.set_observe` drifted out of the `Storage` protocol, and `dict[str, Any]` payloads propagate unchecked across boundaries.",
+        recommendation: "Add `set_observe(self, verdict_id: int, observe: dict[str, Any]) -> None: ...` to `ports.storage.VerdictsRepo`, add `pyright` (or `mypy`) to dev dependencies and `make lint`, starting strict on `domain/` + `ports/` and gradually tightening `engine/`.",
+        snippet: "# Makefile\nlint:\n\tuv run ruff check src tests\n\tuv run lint-imports\n\tuv run pyright src/factory/domain src/factory/ports\n\tcd web && npx tsc --noEmit"
+      },
+      {
+        id: "COR-4", sev: "medium", cat: "correctness",
+        title: "Racy `settings.toml` write + JSON-as-TOML serializer in `_save_setting`",
+        files: ["src/factory/engine/service.py:317-325"],
+        summary: "Concurrent UI settings updates share a fixed `.tmp` filename without locking and format values with `json.dumps()`.",
+        detail: "`_save_setting` reads `settings.toml`, mutates one key, writes to a shared `settings.tmp`, and calls `tmp.replace(path)` without a lock. Two rapid clicks on the Providers page (block + pin) can race and lose one update or fail on rename. Using `json.dumps(v)` also writes invalid TOML if `None` is passed.",
+        recommendation: "Guard `_save_setting` with a process lock + unique `tempfile.NamedTemporaryFile(dir=path.parent, delete=False)` + `tomli_w.dumps(settings)` (or strict TOML serializer).",
+        snippet: "with _settings_lock:\n    settings = tomllib.loads(path.read_text('utf-8')) if path.exists() else {}\n    settings.setdefault(section, {})[key] = value\n    # write to unique temp file in path.parent, fsync, os.replace"
+      },
+      {
+        id: "SEC-4", sev: "medium", cat: "security",
+        title: "Unvalidated redirect target in `GET /api/forge/link`",
+        files: ["src/factory/daemon/routes.py:451-462"],
+        summary: "`repo` is interpolated raw into `RedirectResponse` without checking `c.forge is None` or validating `owner/repo` syntax.",
+        detail: "Unlike sibling forge endpoints, `/api/forge/link` omits `if c.forge is None: raise HTTPException(404)` and does not validate `repo` against `^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$` or `c.config.forge.repos`.",
+        recommendation: "Require `c.forge is not None`, validate `repo` against `c.config.forge.repos` (or strict `owner/name` regex), and URL-encode path segments cleanly.",
+        snippet: "if c.forge is None or repo not in c.config.forge.repos:\n    raise HTTPException(404, 'unknown forge repo')"
+      },
+      {
+        id: "PRF-3", sev: "medium", cat: "performance",
+        title: "Unbounded `InProcessEventBus` subscriber queues & triple JUnit XML parse",
+        files: ["src/factory/adapters/eventbus.py:14", "src/factory/engine/gate.py:94"],
+        summary: "Stalled SSE clients accumulate unbounded event IDs in memory; Verify parses each JUnit XML file 3 times.",
+        detail: "`InProcessEventBus._Sub` allocates an unbounded `asyncio.Queue()`. A hung browser tab never drops old IDs. Separately, `engine/gate.py:94` calls `parse_junit`, `parse_junit_skips`, and `parse_junit_failures`, each calling `ET.fromstring(xml_text)` on the same XML document.",
+        recommendation: "Use a bounded queue (`maxsize=256`) or a single `latest_id` + `asyncio.Event` coalescer (since `sse.py` already queries `storage.events.list(run_id, last, 500)` on wakeup). Combine JUnit parsing into one `parse_junit_all(xml_text)` pass.",
+        snippet: "# eventbus.py: coalesce wakeup via asyncio.Event + max_id (O(1) memory per client!)\n# sse.py already replays from storage after `last`, so intermediate IDs are redundant."
+      },
+      {
+        id: "DX-1", sev: "low", cat: "testing",
+        title: "No automated CI workflow in repo & no React Error Boundary in `web/`",
+        files: [".github/ (absent)", "web/app/layout.tsx", "web/lib/api.ts"],
+        summary: "PRs have no automated GitHub Actions check running `make lint` / `make test-fast` / `make web`; `web/` has 24 explicit `any` types and no `error.tsx` fallback.",
+        detail: "The repo already has an ultra-fast, zero-secret test & lint suite (`make lint` + `make test-fast` runs in <45s) and static Next.js build, yet no `.github/workflows/ci.yml` executes them on PRs. In `web/`, runtime render exceptions crash the whole SPA without an `app/error.tsx` boundary.",
+        recommendation: "Add `.github/workflows/ci.yml` running `make lint`, `make test-fast`, and `cd web && npm ci && npm run typecheck` on every PR (matrix Linux + Windows to catch the #80–#99 Windows portability cluster early). Add `web/app/error.tsx`.",
+        snippet: "# .github/workflows/ci.yml\njobs:\n  check:\n    strategy: { matrix: { os: [ubuntu-latest, windows-latest] } }\n    steps: [uv sync, make lint, make test-fast]"
+      },
+      {
+        id: "MNT-2", sev: "low", cat: "maintainability",
+        title: "High-CC dispatch chains in `summarize_event` (CC=52), `fmt_event` (CC=35), `OpenCodeCoder._session` (CC=42)",
+        files: ["src/factory/domain/postmortem.py:113", "src/factory/cli.py:101", "src/factory/adapters/coder_opencode.py:196"],
+        summary: "Long `if/elif` chains on event kinds and nested closures in `_session` drive the top cyclomatic complexity spikes.",
+        detail: "`summarize_event` (CC=52) and `fmt_event` (CC=35) are clean dispatch-table candidates (`dict[str, Callable]`). `OpenCodeCoder._session` (105 LOC, CC=42) embeds 3 async closures (`abort`, `finished`, `read_events`) plus retry/timeout orchestration in one method.",
+        recommendation: "Refactor `summarize_event` and `fmt_event` into `@event_formatter('kind')` handler dicts, and extract an `_OpenCodeSession` helper class with small focused methods (`_stream_events`, `_send_turn`, `_abort`).",
+        snippet: "SUMMARIZERS: dict[str, Callable[[Mapping[str, Any], set[str]], str | None]] = {\n    'runs': _sum_runs, 'tool_call': _sum_tool_call, 'verify': _sum_verify, ...\n}"
+      }
+    ];
+
+    const HOTSPOTS = [
+      { file: "src/factory/domain/postmortem.py", loc: 332, cc: 52, symbol: "summarize_event", smell: "18-branch if/elif chain → extract handler registry dict" },
+      { file: "src/factory/domain/graph.py", loc: 226, cc: 44, symbol: "validation_errors", smell: "Monolithic validator → split into composable rule functions" },
+      { file: "src/factory/adapters/coder_opencode.py", loc: 300, cc: 42, symbol: "OpenCodeCoder._session", smell: "105 LOC w/ 3 nested closures → extract Session runner class" },
+      { file: "src/factory/engine/router.py", loc: 1106, cc: 38, symbol: "route / execute_*", smell: "God module, 16 deferred imports, 12x pause dupe, untyped dict" },
+      { file: "src/factory/engine/nodes.py", loc: 196, cc: 37, symbol: "build_review_input", smell: "Prompt assembly + truncation mixed → split builder helpers" },
+      { file: "src/factory/cli.py", loc: 601, cc: 35, symbol: "fmt_event", smell: "Event formatting chain → table-driven formatter map" },
+      { file: "src/factory/engine/service.py", loc: 616, cc: 34, symbol: "start_run / apply / costs_for", smell: "Sync git on event loop, full-table cost scan, racy settings" },
+      { file: "src/factory/domain/fidelity.py", loc: 158, cc: 29, symbol: "what_to_fix / render", smell: "High branching on context keys → typed problem extractors" },
+      { file: "src/factory/engine/delivery.py", loc: 414, cc: 22, symbol: "execute_await_ci / execute_merge", smell: "7 deferred imports, repeated pause blocks, #79 ls-tree N+1" },
+      { file: "src/factory/adapters/sql/storage.py", loc: 807, cc: 14, symbol: "SqlStorage (17 repos)", smell: "807-LOC monolith + protocol drift (set_observe) → split repo modules" },
+      { file: "src/factory/engine/codergen.py", loc: 635, cc: 19, symbol: "codergen_workflow / RoleModel", smell: "Unreset ContextVar _overrides, polling stop loop" },
+      { file: "web/app/runs/page.tsx", loc: 227, cc: 16, symbol: "RunView", smell: "6-query fetch storm per SSE event + coupled SSE/query state" },
+      { file: "web/lib/sse.ts", loc: 45, cc: 6, symbol: "EVENT_KINDS / useEventStream", smell: "Hardcoded 27-kind allowlist silently drops 6 backend events" },
+    ];
+
+    const LAYERS = [
+      { name: "src/factory/engine/", lines: 6523, color: "var(--chart-3)" },
+      { name: "tests/ (all suites)", lines: 6347, color: "var(--chart-5)" },
+      { name: "src/factory/adapters/", lines: 4507, color: "var(--chart-4)" },
+      { name: "web/ (Next.js UI)", lines: 3657, color: "var(--chart-2)" },
+      { name: "src/factory/domain/", lines: 2474, color: "var(--chart-1)" },
+      { name: "src/factory/ (daemon, cli, config, ports)", lines: 3848, color: "var(--chart-6)" },
+    ];
+
+    const ROADMAP = [
+      {
+        phase: "Phase 0 · Immediate Hardening", horizon: "1–2 days", lift: "+8 pts", accent: "var(--error)",
+        items: [
+          "Confine `verify.toml` `cmd.report` with `resolve_path` + symlink check (`SEC-2`).",
+          "Validate Squid allowlist hostnames & lock `.factory/sandbox.toml` (`SEC-3`, `#70`).",
+          "Add daemon bearer token + Host/Origin CSRF guard & restrict `/apply` patch path (`SEC-1`, `SEC-4`).",
+          "Fix `judge_workflow`/`judge_node_workflow` model overrides + ContextVar reset (`COR-1`).",
+          "Remove nested `@DBOS.step()` call in `coder.py` (`COR-3`) & lock `_save_setting` (`COR-4`).",
+          "Fix SSE `EVENT_KINDS` drift by unifying SSE event channel (`COR-2`)."
+        ]
+      },
+      {
+        phase: "Phase 1 · Performance & UX Fixes", horizon: "2–3 days", lift: "+5 pts", accent: "var(--warning)",
+        items: [
+          "Eliminate React Query fetch storm in `web/app/runs/page.tsx` via selective SSE invalidation (`PRF-1`).",
+          "Scope `costs_for()` & `applied` queries to requested `run_id`s; add `run_events(run_id, kind, id)` index (`PRF-2`).",
+          "Move sync `_git(...)` calls in `service.py` into `blocking(...)` (`PRF-2`).",
+          "Replace unbounded `InProcessEventBus` queue with `asyncio.Event` wakeup coalescer (`PRF-3`).",
+          "Collapse triple `ET.fromstring` JUnit parse into one pass (`PRF-3`)."
+        ]
+      },
+      {
+        phase: "Phase 2 · Architectural Refactoring & CI", horizon: "1–2 weeks", lift: "+7 pts", accent: "var(--primary)",
+        items: [
+          "Split `router.py` (1,106 LOC) into `state.py`, `escalation.py`, `handlers/`, and a ~250-LOC loop (`ARC-1`, `ARC-2`).",
+          "Add `import-linter` layered contract inside `factory.engine` to ban circular deferred imports.",
+          "Add `pyright`/`mypy` to `make lint` and sync `VerdictsRepo.set_observe` (`MNT-1`).",
+          "Split `Workspace` and `Forge` into cohesive sub-protocols (`ARC-3`).",
+          "Add Linux + Windows GitHub Actions CI (`make lint`, `make test-fast`, `web` typecheck) + `web/app/error.tsx` (`DX-1`)."
+        ]
+      }
+    ];
+
+    const selectedSims = new Set();
+    let sevFilter = "all";
+    let catFilter = "all";
+    let searchTerm = "";
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function computeScores() {
+      const dims = DIMENSIONS.map(d => {
+        let bonus = 0;
+        for (const a of SIM_ACTIONS) if (selectedSims.has(a.id) && a.lift[d.id]) bonus += a.lift[d.id];
+        return { ...d, current: Math.min(98, d.score + bonus), base: d.score };
+      });
+      const baseTotal = Math.round(DIMENSIONS.reduce((s, d) => s + d.score * d.weight, 0));
+      const total = Math.round(dims.reduce((s, d) => s + d.current * d.weight, 0));
+      return { dims, total, baseTotal };
+    }
+
+    function gradeFor(score) {
+      if (score >= 90) return { grade: "A", label: "Production-grade across security, structure, and scale.", color: "var(--success)" };
+      if (score >= 82) return { grade: "A−", label: "Hardened & well-structured with minor polish items.", color: "var(--success)" };
+      if (score >= 74) return { grade: "B", label: "Strong hexagonal foundation with hardening & refactoring leverage.", color: "var(--primary)" };
+      return { grade: "C+", label: "Needs structural and security remediation.", color: "var(--warning)" };
+    }
+
+    function renderHero() {
+      const { dims, total, baseTotal } = computeScores();
+      const g = gradeFor(total);
+      const circ = 2 * Math.PI * 50;
+      const arc = document.getElementById("gauge-arc");
+      arc.setAttribute("stroke-dashoffset", String(circ * (1 - total / 100)));
+      arc.setAttribute("stroke", g.color);
+      document.getElementById("score-value").textContent = String(total);
+      const badge = document.getElementById("grade-badge");
+      badge.textContent = `Grade ${g.grade}`;
+      badge.style.color = g.color;
+      document.getElementById("score-caption").textContent = g.label;
+      const delta = document.getElementById("sim-delta");
+      if (total > baseTotal) {
+        delta.textContent = `Projected +${total - baseTotal} pts (${baseTotal} → ${total})`;
+        delta.classList.remove("hidden");
+      } else {
+        delta.classList.add("hidden");
+      }
+      renderRadar(dims);
+      renderDimensionBars(dims);
+    }
+
+    function renderRadar(dims) {
+      const svg = document.getElementById("radar-svg");
+      const cx = 110, cy = 105, r = 72, n = dims.length;
+      const pt = (i, val) => {
+        const ang = (Math.PI * 2 * i) / n - Math.PI / 2;
+        const dist = (val / 100) * r;
+        return [cx + dist * Math.cos(ang), cy + dist * Math.sin(ang)];
+      };
+      const rings = [25, 50, 75, 100].map(v => {
+        const pts = dims.map((_, i) => pt(i, v).map(x => x.toFixed(1)).join(",")).join(" ");
+        return `<polygon points="${pts}" fill="none" stroke="var(--border)" stroke-width="1" />`;
+      }).join("");
+      const axes = dims.map((d, i) => {
+        const [x, y] = pt(i, 100);
+        const [lx, ly] = pt(i, 122);
+        return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" />`
+             + `<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" fill="var(--muted)" font-size="12">${d.short}</text>`;
+      }).join("");
+      const basePoly = dims.map((d, i) => pt(i, d.base).map(x => x.toFixed(1)).join(",")).join(" ");
+      const curPoly = dims.map((d, i) => pt(i, d.current).map(x => x.toFixed(1)).join(",")).join(" ");
+      const dots = dims.map((d, i) => {
+        const [x, y] = pt(i, d.current);
+        return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--primary)" />`;
+      }).join("");
+      svg.innerHTML = rings + axes
+        + `<polygon points="${basePoly}" fill="none" stroke="var(--muted)" stroke-dasharray="3 3" stroke-width="1.2" opacity="0.6" />`
+        + `<polygon points="${curPoly}" fill="var(--primary)" fill-opacity="0.18" stroke="var(--primary)" stroke-width="2" />`
+        + dots;
+    }
+
+    function renderDimensionBars(dims) {
+      const wrap = document.getElementById("dimension-bars");
+      wrap.innerHTML = dims.map(d => {
+        const lifted = d.current > d.base ? ` <span style="color:var(--success)">(+${d.current - d.base})</span>` : "";
+        const barColor = d.current < 70 ? "var(--error)" : d.current < 80 ? "var(--warning)" : "var(--success)";
+        return `
+          <button type="button" class="dim-btn" data-dim-jump="${d.id}">
+            <div class="dim-top">
+              <span class="dim-name" style="font-weight:500;">${escapeHtml(d.name)}</span>
+              <span class="mono tabular">${d.current}${lifted}</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${d.current}%;background:${barColor};"></div></div>
+          </button>`;
+      }).join("");
+      for (const btn of wrap.querySelectorAll("[data-dim-jump]")) {
+        btn.addEventListener("click", () => {
+          catFilter = btn.dataset.dimJump;
+          document.getElementById("cat-filter").value = catFilter;
+          activateTab("findings");
+          renderFindings();
+        });
+      }
+    }
+
+    function renderSimulator() {
+      const wrap = document.getElementById("sim-list");
+      wrap.innerHTML = SIM_ACTIONS.map(a => `
+        <label class="sim-item">
+          <input type="checkbox" data-sim="${a.id}" ${selectedSims.has(a.id) ? "checked" : ""} />
+          <span>${escapeHtml(a.label)}</span>
+        </label>
+      `).join("");
+      for (const cb of wrap.querySelectorAll("input[data-sim]")) {
+        cb.addEventListener("change", () => {
+          if (cb.checked) selectedSims.add(cb.dataset.sim);
+          else selectedSims.delete(cb.dataset.sim);
+          renderHero();
+        });
+      }
+    }
+
+    const SEV_STYLE = {
+      critical: { label: "CRITICAL", color: "var(--error)" },
+      high:     { label: "HIGH",     color: "var(--warning)" },
+      medium:   { label: "MEDIUM",   color: "var(--primary)" },
+      low:      { label: "LOW",      color: "var(--muted)" },
+    };
+
+    function renderFindings() {
+      const q = searchTerm.trim().toLowerCase();
+      const matched = FINDINGS.filter(f => {
+        if (sevFilter !== "all" && f.sev !== sevFilter) return false;
+        if (catFilter !== "all" && f.cat !== catFilter) return false;
+        if (q && !`${f.id} ${f.title} ${f.summary} ${f.detail} ${f.files.join(" ")}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      document.getElementById("findings-count").textContent = `Showing ${matched.length} of ${FINDINGS.length} findings`;
+      const list = document.getElementById("findings-list");
+      if (!matched.length) {
+        list.innerHTML = `<div class="card muted" style="text-align:center;">No findings match your filters.</div>`;
+        return;
+      }
+      list.innerHTML = matched.map(f => {
+        const s = SEV_STYLE[f.sev];
+        const filesHtml = f.files.map(p => `<code class="mono loc">${escapeHtml(p)}</code>`).join(" ");
+        return `
+          <details class="finding">
+            <summary>
+              <span class="sev-tag mono" style="color:${s.color};">${s.label}</span>
+              <span class="mono muted" style="font-size:12px;">${escapeHtml(f.id)}</span>
+              <span style="font-weight:600;flex:1;min-width:200px;">${escapeHtml(f.title)}</span>
+              <span class="pill" style="padding:2px 8px;color:var(--muted);">${escapeHtml(f.cat)}</span>
+            </summary>
+            <div class="finding-body">
+              <div style="font-weight:500;">${escapeHtml(f.summary)}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;" class="muted">
+                <span>Locations:</span> ${filesHtml}
+              </div>
+              <div class="two-col">
+                <div class="subbox"><h3>Root Cause &amp; Impact</h3><p class="muted" style="margin:0;">${escapeHtml(f.detail)}</p></div>
+                <div class="subbox"><h3 style="color:var(--success);">Design Recommendation</h3><p class="muted" style="margin:0;">${escapeHtml(f.recommendation)}</p></div>
+              </div>
+              <pre class="snippet mono"><code>${escapeHtml(f.snippet)}</code></pre>
+            </div>
+          </details>`;
+      }).join("");
+      syncToggleAll();
+    }
+
+    function syncToggleAll() {
+      const items = [...document.querySelectorAll("#findings-list details.finding")];
+      const allOpen = items.length > 0 && items.every(d => d.open);
+      const btn = document.getElementById("toggle-all-btn");
+      btn.setAttribute("aria-expanded", String(allOpen));
+      btn.textContent = allOpen ? "Collapse all" : "Expand all";
+    }
+
+    function renderLayers() {
+      const max = Math.max(...LAYERS.map(l => l.lines));
+      document.getElementById("layer-bars").innerHTML = LAYERS.map(l => `
+        <div class="layer-row">
+          <div class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(l.name)}</div>
+          <div class="bar-track"><div class="bar-fill" style="width:${(l.lines / max * 100).toFixed(1)}%;background:${l.color};"></div></div>
+          <div class="mono tabular muted" style="text-align:right;">${l.lines.toLocaleString()}</div>
+        </div>
+      `).join("");
+    }
+
+    function renderHotspots() {
+      document.getElementById("hotspots-tbody").innerHTML = HOTSPOTS.map(h => {
+        const ccColor = h.cc >= 35 ? "var(--error)" : h.cc >= 20 ? "var(--warning)" : "var(--fg)";
+        return `
+          <tr>
+            <td class="mono">${escapeHtml(h.file)}</td>
+            <td class="mono tabular" data-value="${h.loc}">${h.loc.toLocaleString()}</td>
+            <td class="mono tabular" data-value="${h.cc}" style="font-weight:700;color:${ccColor};">${h.cc}</td>
+            <td class="mono muted">${escapeHtml(h.symbol)}</td>
+            <td class="muted">${escapeHtml(h.smell)}</td>
+          </tr>`;
+      }).join("");
+    }
+
+    function renderRoadmap() {
+      document.getElementById("roadmap-grid").innerHTML = ROADMAP.map(p => `
+        <article class="card" style="border-top:3px solid ${p.accent};display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <h2 class="card-title-lg" style="font-size:14px !important;">${escapeHtml(p.phase)}</h2>
+            <span class="pill mono">${escapeHtml(p.lift)}</span>
+          </div>
+          <div class="muted" style="font-size:12px;">Estimated effort: <strong style="color:var(--fg);">${escapeHtml(p.horizon)}</strong></div>
+          <ul class="muted" style="margin:0;padding-left:18px;font-size:12px;display:flex;flex-direction:column;gap:8px;">
+            ${p.items.map(it => `<li>${escapeHtml(it)}</li>`).join("")}
+          </ul>
+        </article>
+      `).join("");
+    }
+
+    const TAB_IDS = ["findings", "architecture", "hotspots", "roadmap"];
+    function activateTab(id) {
+      for (const t of TAB_IDS) {
+        const on = t === id;
+        document.getElementById(`tab-${t}`).setAttribute("aria-selected", String(on));
+        document.getElementById(`panel-${t}`).classList.toggle("hidden", !on);
+      }
+    }
+    for (const t of TAB_IDS) document.getElementById(`tab-${t}`).addEventListener("click", () => activateTab(t));
+
+    for (const btn of document.querySelectorAll(".sev-btn")) {
+      btn.addEventListener("click", () => {
+        sevFilter = btn.dataset.sev;
+        for (const b of document.querySelectorAll(".sev-btn")) b.classList.toggle("active", b === btn);
+        renderFindings();
+      });
+    }
+    document.getElementById("cat-filter").addEventListener("change", e => { catFilter = e.target.value; renderFindings(); });
+    document.getElementById("search-input").addEventListener("input", e => { searchTerm = e.target.value; renderFindings(); });
+    document.getElementById("toggle-all-btn").addEventListener("click", () => {
+      const btn = document.getElementById("toggle-all-btn");
+      const expand = btn.getAttribute("aria-expanded") !== "true";
+      for (const d of document.querySelectorAll("#findings-list details.finding")) d.open = expand;
+      syncToggleAll();
+    });
+    document.addEventListener("toggle", e => {
+      if (e.target.matches && e.target.matches("details.finding")) syncToggleAll();
+    }, { capture: true });
+    document.getElementById("sim-reset").addEventListener("click", () => {
+      selectedSims.clear(); renderSimulator(); renderHero();
+    });
+
+    // Theme cycle (Auto -> Light -> Dark)
+    const themeModes = ["auto", "light", "dark"];
+    let themeIdx = 0;
+    document.getElementById("theme-toggle").addEventListener("click", e => {
+      themeIdx = (themeIdx + 1) % themeModes.length;
+      const mode = themeModes[themeIdx];
+      if (mode === "auto") document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", mode);
+      e.target.textContent = `Theme: ${mode[0].toUpperCase()}${mode.slice(1)}`;
+    });
+
+    // Accessible Sortable Table
+    const table = document.getElementById("hotspots-table");
+    const tbody = document.getElementById("hotspots-tbody");
+    const tableStatus = document.getElementById("table-status");
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+    function sortBy(button) {
+      const th = button.closest("th");
+      const dir = th.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending";
+      for (const h of table.tHead.rows[0].cells) h.removeAttribute("aria-sort");
+      th.setAttribute("aria-sort", dir);
+      const idx = th.cellIndex, type = th.dataset.type, factor = dir === "ascending" ? 1 : -1;
+      const keyed = [...tbody.rows].map(row => ({
+        row, val: row.cells[idx].dataset.value ?? row.cells[idx].textContent.trim()
+      }));
+      keyed.sort((a, b) => factor * (type === "number" ? Number(a.val) - Number(b.val) : collator.compare(a.val, b.val)));
+      const reorder = () => {
+        for (const item of keyed) {
+          if (typeof tbody.moveBefore === "function") tbody.moveBefore(item.row, null);
+          else tbody.appendChild(item.row);
+        }
+      };
+      if (typeof table.startViewTransition === "function") table.startViewTransition(reorder);
+      else reorder();
+      tableStatus.textContent = `Sorted by ${button.textContent.trim()}, ${dir}, ${keyed.length} rows`;
+    }
+    table.addEventListener("command", e => { if (e.command === "--sort") sortBy(e.source); });
+    if (!("commandForElement" in HTMLButtonElement.prototype)) {
+      for (const btn of table.tHead.querySelectorAll('button[command="--sort"]')) {
+        btn.addEventListener("click", () => sortBy(btn));
+      }
+    }
+
+    renderSimulator();
+    renderHero();
+    renderFindings();
+    renderLayers();
+    renderHotspots();
+    renderRoadmap();
+  </script>
+</body>
+</html>
